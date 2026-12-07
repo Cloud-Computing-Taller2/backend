@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
+import { compare, hash } from 'bcryptjs';
+
+const BCRYPT_COST = 10;
 
 @Injectable()
 export class PasswordHasher {
-  hash(_password: string): Promise<string> {
-    throw new Error('No implementado');
+  hash(password: string): Promise<string> {
+    return hash(password, BCRYPT_COST);
   }
 
-  compare(_password: string, _hash: string): Promise<boolean> {
-    throw new Error('No implementado');
+  compare(password: string, passwordHash: string): Promise<boolean> {
+    return compare(password, passwordHash);
   }
 }

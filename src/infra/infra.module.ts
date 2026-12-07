@@ -9,6 +9,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { FileEntity } from '../entities/file.entity';
+import { UserEntity } from '../entities/user.entity';
 import { AppConfig, loadConfig } from './config';
 
 /**
@@ -39,7 +40,7 @@ class AwsShutdown implements OnModuleDestroy {
       useFactory: () => ({
         type: 'postgres',
         url: loadConfig().databaseUrl,
-        entities: [FileEntity],
+        entities: [FileEntity, UserEntity],
         // El esquema lo crean las migraciones SQL, no TypeORM.
         synchronize: false,
       }),
