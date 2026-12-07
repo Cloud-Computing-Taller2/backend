@@ -213,7 +213,9 @@ describe('UsersService.search', () => {
     const { lookups, service } = setup();
 
     for (const q of [undefined, 'a', 'a'.repeat(31), ['bo', 'al']]) {
-      const err: unknown = await service.search('1', q).catch((e) => e);
+      const err: unknown = await service
+        .search('1', q)
+        .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(HttpException);
       expect((err as HttpException).getStatus()).toBe(400);
       expect((err as HttpException).getResponse()).toMatchObject({
