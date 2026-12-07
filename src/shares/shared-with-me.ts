@@ -48,6 +48,39 @@ export interface SharedWithMeItem {
   folder?: SharedFolderView;
 }
 
-export function toSharedWithMeItem(_row: SharedWithMeRow): SharedWithMeItem {
-  throw new Error('Sin implementar');
+/** Columna que la consulta garantiza para el tipo de recurso del share. */
+function required<T>(value: T | null, column: string): T {
+  if (value === null) {
+    throw new Error(`shared-with-me: ${column} viene en null`);
+  }
+  return value;
+}
+
+/** Convierte una fila de la consulta en la respuesta de la API. */
+export function toSharedWithMeItem(row: SharedWithMeRow): SharedWithMeItem {
+  const item: SharedWithMeItem = {
+    shareId: row.share_id,
+    resourceType: row.resource_type,
+    permission: row.permission,
+    sharedAt: row.shared_at.toISOString(),
+    owner: { id: row.owner_id, username: row.owner_username },
+  };
+
+  if (row.resource_type === 'file') {
+    item.file = {
+      id: required(row.file_id, 'file_id'),
+      name: required(row.file_name, 'file_name'),
+      folderId: required(row.file_folder_id, 'file_folder_id'),
+      // BIGINT llega como string; el tamaño cabe sin problema en un number.
+      sizeBytes: Number(required(row.file_size_bytes, 'file_size_bytes')),
+      contentType: row.file_content_type,
+      status: required(row.file_status, 'file_status'),
+    };
+  } else {
+    item.folder = {
+      id: required(row.folder_id, 'folder_id'),
+      name: required(row.folder_name, 'folder_name'),
+    };
+  }
+  return item;
 }

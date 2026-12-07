@@ -2,7 +2,7 @@ import { HttpException, Injectable } from '@nestjs/common';
 import type { Access, ResourceType } from '../permissions/permission.types';
 import { PermissionsService } from '../permissions/permissions.service';
 import { apiError, parseIdOrThrow } from '../uploads/upload-policy';
-import type { SharedWithMeItem } from './shared-with-me';
+import { SharedWithMeItem, toSharedWithMeItem } from './shared-with-me';
 import { validateCreateShare, validateShareQuery } from './shares-policy';
 import { ShareRow, SharesRepository } from './shares.repository';
 
@@ -137,9 +137,13 @@ export class SharesService {
     await this.shares.deleteById(id);
   }
 
-  /** GET /shared-with-me: lo compartido directamente con el usuario. */
-  listSharedWithMe(_userId: string): Promise<SharedWithMeItem[]> {
-    throw new Error('Sin implementar');
+  /**
+   * GET /shared-with-me: lo compartido directamente con el usuario, del más
+   * reciente al más antiguo. No revisa permisos: el filtro es el grantee.
+   */
+  async listSharedWithMe(userId: string): Promise<SharedWithMeItem[]> {
+    const rows = await this.shares.listSharedWith(userId);
+    return rows.map(toSharedWithMeItem);
   }
 
   /** 404 sin ningún permiso (no revela si existe); 403 si no es owner. */
