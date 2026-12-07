@@ -2,9 +2,9 @@
 
 -- Demo password for all 3 users: "Password123!" (bcrypt cost 10).
 INSERT INTO users (username, email, password_hash) VALUES
-    ('alice', 'alice@example.com', '$2b$10$3dZwjeiD0hKDOg64uY.8PeGJ82hIcsM9NiGVreb3UcvMadIVd/xO.'),
-    ('bob',   'bob@example.com',   '$2b$10$3dZwjeiD0hKDOg64uY.8PeGJ82hIcsM9NiGVreb3UcvMadIVd/xO.'),
-    ('carol', 'carol@example.com', '$2b$10$3dZwjeiD0hKDOg64uY.8PeGJ82hIcsM9NiGVreb3UcvMadIVd/xO.');
+    ('alice', 'alice@example.com', '$2b$10$F3UunvwarJ16whNp.Iia2epoVsr6LJHP5vIzdecnhKwGY79Ztpely'),
+    ('bob',   'bob@example.com',   '$2b$10$F3UunvwarJ16whNp.Iia2epoVsr6LJHP5vIzdecnhKwGY79Ztpely'),
+    ('carol', 'carol@example.com', '$2b$10$F3UunvwarJ16whNp.Iia2epoVsr6LJHP5vIzdecnhKwGY79Ztpely');
 
 INSERT INTO folders (id, owner_id, parent_id, name) VALUES
     (1, 1, NULL, 'Documentos'),
