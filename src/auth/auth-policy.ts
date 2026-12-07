@@ -1,5 +1,5 @@
 import { HttpException } from '@nestjs/common';
-import { apiError } from '../uploads/upload-policy';
+import { apiError } from '../common';
 
 export interface RegisterInput {
   username: string;

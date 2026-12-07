@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { isId } from '../uploads/upload-policy';
+import { isId } from '../common';
 import type { EffectivePermission, ResourceType } from './permission.types';
 
 /** Niveles de carpeta que sube la consulta; corta ciclos en parent_id. */

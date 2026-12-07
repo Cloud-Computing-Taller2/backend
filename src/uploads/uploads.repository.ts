@@ -13,11 +13,7 @@ export interface NewFile {
   s3Key: string;
 }
 
-/** Indica si el error es una violación de UNIQUE (código 23505). */
-export function isUniqueViolation(err: unknown): boolean {
-  const e = err as { code?: string; driverError?: { code?: string } } | null;
-  return e?.code === '23505' || e?.driverError?.code === '23505';
-}
+export { isUniqueViolation } from '../common/db-errors';
 
 /**
  * Consultas a la tabla files. Los cambios de estado usan WHERE status para que

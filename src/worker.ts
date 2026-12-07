@@ -5,6 +5,7 @@ import { WorkerModule } from './worker/worker.module';
 import { UploadWorker } from './worker/upload-worker';
 import { APP_CONFIG } from './infra/infra.module';
 import type { AppConfig } from './infra/config';
+import { createLogger } from './common';
 
 // Punto de entrada del worker (node dist/worker.js).
 function loadDotEnv() {
@@ -18,7 +19,9 @@ function loadDotEnv() {
 
 async function bootstrap() {
   loadDotEnv();
-  const app = await NestFactory.createApplicationContext(WorkerModule);
+  const app = await NestFactory.createApplicationContext(WorkerModule, {
+    logger: createLogger(),
+  });
   const worker = app.get(UploadWorker);
   worker.start();
 

@@ -1,7 +1,7 @@
 import { HttpException, Injectable } from '@nestjs/common';
 import type { Access, ResourceType } from '../permissions/permission.types';
 import { PermissionsService } from '../permissions/permissions.service';
-import { apiError, parseIdOrThrow } from '../uploads/upload-policy';
+import { apiError, parseIdOrThrow } from '../common';
 import { SharedWithMeItem, toSharedWithMeItem } from './shared-with-me';
 import { validateCreateShare, validateShareQuery } from './shares-policy';
 import { ShareRow, SharesRepository } from './shares.repository';

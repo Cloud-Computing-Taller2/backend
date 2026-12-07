@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
-import { apiError, isId } from '../uploads/upload-policy';
+import { apiError, isId } from '../common';
 
 /** Usuario autenticado que el guard deja en req.user. */
 export interface AuthUser {
