@@ -4,6 +4,7 @@
  *   UPLOADS_E2E=1 pnpm test:e2e -- uploads
  */
 import { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
@@ -78,6 +79,7 @@ async function waitFor<T>(
   let tmpDir: string;
   let queueUrl: string;
   let dlqUrl: string;
+  let token: string;
 
   const http = () => request(app.getHttpServer());
 
@@ -90,11 +92,12 @@ async function waitFor<T>(
     tmpDir = await mkdtemp(join(tmpdir(), 'drive-e2e-'));
     Object.assign(process.env, {
       UPLOAD_TMP_DIR: tmpDir,
-      ALLOW_DEV_AUTH: 'true',
       WORKER_POLL_WAIT_SECONDS: '1',
       WORKER_HEARTBEAT_MS: '200',
       SQS_MAX_RECEIVE_COUNT: '3',
     });
+    process.env.JWT_SECRET ??=
+      'secreto-e2e-de-uploads-con-mas-de-32-caracteres';
 
     const apiModule = await Test.createTestingModule({
       // Sin AppModule porque Jest no puede cargar @nestjs/config 12 (ESM).
@@ -102,6 +105,9 @@ async function waitFor<T>(
     }).compile();
     app = apiModule.createNestApplication();
     await app.listen(0);
+    token = await apiModule
+      .get(JwtService)
+      .signAsync({ sub: ALICE, username: 'alice' });
 
     workerModule = await Test.createTestingModule({ imports: [WorkerModule] })
       .overrideProvider(UploadStorage)
@@ -133,14 +139,16 @@ async function waitFor<T>(
   const upload = async (name: string, bytes = 256 * 1024) => {
     const res = await http()
       .post(`/files?folderId=${FOLDER}`)
-      .set('x-user-id', ALICE)
+      .set('Authorization', `Bearer ${token}`)
       .attach('file', randomBytes(bytes), name)
       .expect(202);
     return res.body as UploadView;
   };
 
   const status = async (id: string) => {
-    const res = await http().get(`/files/${id}/status`).set('x-user-id', ALICE);
+    const res = await http()
+      .get(`/files/${id}/status`)
+      .set('Authorization', `Bearer ${token}`);
     return { code: res.status, body: res.body as UploadView };
   };
 
@@ -237,7 +245,7 @@ async function waitFor<T>(
       method: 'POST',
       path: `/files?folderId=${FOLDER}`,
       headers: {
-        'x-user-id': ALICE,
+        authorization: `Bearer ${token}`,
         'content-type': `multipart/form-data; boundary=${boundary}`,
         'transfer-encoding': 'chunked',
       },
@@ -267,7 +275,7 @@ async function waitFor<T>(
     const key = await keyOf(file.id);
     await http()
       .delete(`/files/${file.id}/upload`)
-      .set('x-user-id', ALICE)
+      .set('Authorization', `Bearer ${token}`)
       .expect(200, { id: file.id, status: 'cancelled' });
 
     worker.start();
@@ -283,7 +291,7 @@ async function waitFor<T>(
       const id = await idOfKey(key);
       await http()
         .delete(`/files/${id}/upload`)
-        .set('x-user-id', ALICE)
+        .set('Authorization', `Bearer ${token}`)
         .expect(200);
       // Espera a que el worker aborte la subida.
       await waitFor(
@@ -310,7 +318,7 @@ async function waitFor<T>(
       await next();
       await http()
         .delete(`/files/${id}/upload`)
-        .set('x-user-id', ALICE)
+        .set('Authorization', `Bearer ${token}`)
         .expect(200);
     };
     worker.start();
@@ -346,7 +354,7 @@ async function waitFor<T>(
     // Una carga con error también se puede cancelar.
     await http()
       .delete(`/files/${file.id}/upload`)
-      .set('x-user-id', ALICE)
+      .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(await rowCount('id = $1', file.id)).toBe(0);
   }, 45_000);
