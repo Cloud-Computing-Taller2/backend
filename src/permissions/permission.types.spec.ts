@@ -21,7 +21,12 @@ describe('satisfies(effective, required)', () => {
   });
 
   it('valores fuera del tipo no satisfacen nada', () => {
-    const odd = ['admin', '', undefined, 'OWNER'] as unknown as EffectivePermission[];
+    const odd = [
+      'admin',
+      '',
+      undefined,
+      'OWNER',
+    ] as unknown as EffectivePermission[];
     for (const effective of odd) {
       expect(satisfies(effective, 'read')).toBe(false);
       expect(satisfies(effective, 'edit')).toBe(false);

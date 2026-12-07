@@ -1,6 +1,6 @@
 export { PermissionsModule } from './permissions.module';
 export { PermissionsService } from './permissions.service';
-export { PermissionGuard } from './permission.guard';
+export { PermissionGuard, type PermissionRequest } from './permission.guard';
 export { RequirePermission } from './permission.decorators';
 export {
   satisfies,

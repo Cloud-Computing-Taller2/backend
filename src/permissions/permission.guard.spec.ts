@@ -1,10 +1,4 @@
-import {
-  Controller,
-  Get,
-  INestApplication,
-  Patch,
-  Req,
-} from '@nestjs/common';
+import { Controller, Get, INestApplication, Patch, Req } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';

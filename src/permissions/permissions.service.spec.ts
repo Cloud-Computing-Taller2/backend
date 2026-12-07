@@ -24,9 +24,9 @@ describe('PermissionsService.getEffectivePermission (solo dueño)', () => {
     async (type, table) => {
       const { service, query } = serviceWith([{ owner_id: '1' }]);
 
-      await expect(service.getEffectivePermission('1', type, '10')).resolves.toBe(
-        'owner',
-      );
+      await expect(
+        service.getEffectivePermission('1', type, '10'),
+      ).resolves.toBe('owner');
 
       expect(query).toHaveBeenCalledTimes(1);
       const [sql, params] = query.mock.calls[0];
@@ -41,15 +41,21 @@ describe('PermissionsService.getEffectivePermission (solo dueño)', () => {
 
   it('recurso de otro usuario o inexistente: null', async () => {
     const { service } = serviceWith([]);
-    await expect(service.getEffectivePermission('2', 'file', '10')).resolves.toBeNull();
-    await expect(service.getEffectivePermission('2', 'folder', '10')).resolves.toBeNull();
+    await expect(
+      service.getEffectivePermission('2', 'file', '10'),
+    ).resolves.toBeNull();
+    await expect(
+      service.getEffectivePermission('2', 'folder', '10'),
+    ).resolves.toBeNull();
   });
 
   it.each(['1 OR 1=1', 'abc', '0', ''])(
     'id inválido (%p): null sin consultar la base',
     async (id) => {
       const { service, query } = serviceWith([{ owner_id: '1' }]);
-      await expect(service.getEffectivePermission('1', 'file', id)).resolves.toBeNull();
+      await expect(
+        service.getEffectivePermission('1', 'file', id),
+      ).resolves.toBeNull();
       expect(query).not.toHaveBeenCalled();
     },
   );
