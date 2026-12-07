@@ -94,3 +94,38 @@ export function userConflictFrom(err: unknown): HttpException | null {
   const taken = TAKEN_BY_CONSTRAINT[constraint];
   return taken ? apiError(409, taken.code, taken.message) : null;
 }
+
+export interface LoginInput {
+  /** Username o email, ya normalizado. */
+  identifier: string;
+  password: string;
+}
+
+/**
+ * Valida el body de POST /auth/login. El campo username acepta el username
+ * o el email; ambos se normalizan igual que en el registro.
+ */
+export function validateLogin(body: unknown): LoginInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw invalid('El cuerpo debe ser un objeto JSON');
+  }
+  const { username, password } = body as Record<string, unknown>;
+
+  if (typeof username !== 'string' || username.trim() === '') {
+    throw invalid('El username o email es obligatorio');
+  }
+  if (typeof password !== 'string' || password === '') {
+    throw invalid('La contraseña es obligatoria');
+  }
+
+  return { identifier: normalizeUsername(username), password };
+}
+
+/** Mismo error para usuario inexistente y contraseña incorrecta. */
+export function invalidCredentials(): HttpException {
+  return apiError(
+    401,
+    'INVALID_CREDENTIALS',
+    'Usuario o contraseña incorrectos',
+  );
+}

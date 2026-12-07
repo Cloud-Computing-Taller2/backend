@@ -55,9 +55,7 @@ class FakeUsers {
 
   findOneBy(where: Partial<UserEntity>): Promise<UserEntity | null> {
     const row = this.rows.find((r) =>
-      Object.entries(where).every(
-        ([k, v]) => r[k as keyof UserEntity] === v,
-      ),
+      Object.entries(where).every(([k, v]) => r[k as keyof UserEntity] === v),
     );
     return Promise.resolve(row ? { ...row } : null);
   }
@@ -242,9 +240,7 @@ describe('AuthService.login', () => {
       password: PASSWORD,
     });
 
-    const payload = jwt.verify<{ sub: string; username: string }>(
-      accessToken,
-    );
+    const payload = jwt.verify<{ sub: string; username: string }>(accessToken);
     expect(payload).toMatchObject({ sub: '7', username: 'alice' });
   });
 
@@ -275,7 +271,9 @@ describe('AuthService.login', () => {
       password: PASSWORD,
     });
     const other = jwtFor({ ...CONFIG, jwtSecret: 'x'.repeat(40) });
-    expect(() => other.verify(accessToken)).toThrow();
+    expect(() => {
+      other.verify(accessToken);
+    }).toThrow();
   });
 
   it('acepta el email en el campo username', async () => {
@@ -298,7 +296,10 @@ describe('AuthService.login', () => {
 
   it('usuario inexistente y contraseña incorrecta: mismo 401 y mismo cuerpo', async () => {
     const unknown = await loginError({ username: 'nadie', password: PASSWORD });
-    const wrong = await loginError({ username: 'alice', password: 'otra12345' });
+    const wrong = await loginError({
+      username: 'alice',
+      password: 'otra12345',
+    });
     const unknownEmail = await loginError({
       username: 'nadie@example.com',
       password: PASSWORD,
@@ -317,12 +318,14 @@ describe('AuthService.login', () => {
 
   it('la contraseña distingue mayúsculas y no se recorta', async () => {
     expect(
-      (await loginError({ username: 'alice', password: 'SECRETO123' }))
-        .getStatus(),
+      (
+        await loginError({ username: 'alice', password: 'SECRETO123' })
+      ).getStatus(),
     ).toBe(401);
     expect(
-      (await loginError({ username: 'alice', password: ` ${PASSWORD} ` }))
-        .getStatus(),
+      (
+        await loginError({ username: 'alice', password: ` ${PASSWORD} ` })
+      ).getStatus(),
     ).toBe(401);
   });
 

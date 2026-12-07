@@ -4,7 +4,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { UserEntity } from '../entities/user.entity';
 import { AUTH_CONFIG, type AuthConfig } from './auth.config';
-import { userConflictFrom, validateRegister } from './auth-policy';
+import {
+  invalidCredentials,
+  userConflictFrom,
+  validateLogin,
+  validateRegister,
+} from './auth-policy';
 import { PasswordHasher } from './password-hasher';
 
 export interface RegisteredUser {
@@ -21,6 +26,20 @@ export interface LoginResult {
   expiresIn: number;
   user: { id: string; username: string; email: string };
 }
+
+/** Lo que va dentro del JWT de acceso. */
+export interface AccessTokenPayload {
+  sub: string;
+  username: string;
+}
+
+/**
+ * Hash bcrypt (costo 10) de un valor aleatorio que nadie conoce. Cuando el
+ * usuario no existe se compara contra él para que la respuesta tarde lo mismo
+ * que con una contraseña incorrecta.
+ */
+const DUMMY_PASSWORD_HASH =
+  '$2b$10$w3o1KXtpOzmXYm9ZTkzXzeL7LAO2/chUWrDXrcZoLmQOwU1F8yZcK';
 
 @Injectable()
 export class AuthService {
@@ -61,8 +80,36 @@ export class AuthService {
     };
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  login(body: unknown): Promise<LoginResult> {
-    return Promise.reject(new Error('Sin implementar'));
+  /**
+   * Valida las credenciales y emite un JWT HS256. No crea sesión ni cookie:
+   * el cliente manda el token en la cabecera Authorization.
+   */
+  async login(body: unknown): Promise<LoginResult> {
+    const { identifier, password } = validateLogin(body);
+    // Los usernames no admiten "@", así que con "@" solo puede ser un email.
+    const user = await this.users.findOneBy(
+      identifier.includes('@')
+        ? { email: identifier }
+        : { username: identifier },
+    );
+
+    const matches = await this.hasher.compare(
+      password,
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    );
+    if (!user || !matches) {
+      throw invalidCredentials();
+    }
+
+    const payload: AccessTokenPayload = {
+      sub: user.id,
+      username: user.username,
+    };
+    return {
+      accessToken: await this.jwt.signAsync(payload),
+      tokenType: 'Bearer',
+      expiresIn: this.config.expiresInSeconds,
+      user: { id: user.id, username: user.username, email: user.email },
+    };
   }
 }
