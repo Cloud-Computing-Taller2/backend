@@ -1,98 +1,89 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Backend del clon de Drive
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Es la API REST y el worker de cargas. Están hechos con NestJS 11 y TypeScript, sobre PostgreSQL, S3 y SQS (LocalStack en desarrollo). La justificación de las decisiones técnicas está en [docs/justificacion-tecnica.md](docs/justificacion-tecnica.md).
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Estructura
 
-## Description
+Es un monolito modular: cada carpeta de `src/` es un módulo con sus rutas, su SQL y sus pruebas.
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+| Módulo | Qué hace |
+| --- | --- |
+| `common/` | Formato de errores `{ code, message }`, filtro global, logger, validación de ids y nombres |
+| `infra/` | Configuración por variables de entorno, conexión a PostgreSQL y clientes de S3 y SQS |
+| `health/` | `GET /health` |
+| `auth/`, `permissions/` | Registro, login con JWT, `@RequireAuth()` y `@RequirePermission(tipo, read\|edit)` |
+| `shares/`, `users/` | Compartir, compartido conmigo y búsqueda de usuarios |
+| `folders/`, `files/` | Carpetas, y renombrar, eliminar y descargar archivos |
+| `uploads/`, `worker/` | Subida por streaming, cola SQS, worker, estado y cancelación |
 
-## Project setup
+## Desarrollo local
 
 ```bash
-$ pnpm install
+pnpm install
+cp .env.example .env            # y completa JWT_SECRET: openssl rand -base64 48
+docker compose -f dev/docker-compose.dev.yml up -d --wait   # PostgreSQL (5433) y LocalStack (4566)
+pnpm start:dev                  # API en http://localhost:3000
+pnpm start:worker:dev           # worker (otra terminal)
 ```
 
-## Compile and run the project
+Los usuarios de prueba `alice`, `bob` y `carol` entran con `Password123!`.
+
+## Docker
+
+Hay una sola imagen para la API y el worker; lo único que cambia es el comando de arranque:
 
 ```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+docker build -t driveclone-backend .
+docker run --env-file .env -p 3000:3000 driveclone-backend            # API
+docker run --env-file .env driveclone-backend node dist/worker.js     # worker
 ```
 
-## Run tests
+En el compose, la API y el worker deben compartir un volumen en `/data/uploads` (la carpeta temporal de las cargas).
+
+## Pruebas
 
 ```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
+pnpm test                       # unitarias, sin servicios externos
+pnpm test:e2e                   # e2e; las que necesitan servicios se saltan sin su variable
+AUTH_E2E=1 UPLOADS_E2E=1 FILES_E2E=1 pnpm test:e2e --runInBand   # con PostgreSQL y LocalStack levantados
 ```
 
-## Deployment
+## Errores
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+Toda respuesta de error tiene la forma `{ "code": "FOLDER_NOT_FOUND", "message": "La carpeta no existe" }`. El `code` es estable y sirve para tomar decisiones en el frontend. El `message` está en español y se puede mostrar al usuario. Para lanzar uno desde cualquier módulo se usa `apiError(status, code, message)` de `src/common`.
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Códigos generales: `VALIDATION_ERROR`, `INVALID_ID`, `INVALID_NAME`, `INVALID_JSON` (400), `UNAUTHENTICATED` (401), `FORBIDDEN` (403), `RESOURCE_NOT_FOUND`, `ROUTE_NOT_FOUND` (404), `DUPLICATE_NAME` (409), `PAYLOAD_TOO_LARGE` (413) e `INTERNAL_ERROR` (500).
 
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
+## Carpetas y archivos
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+Todas las rutas piden `Authorization: Bearer <token>`. Si el usuario no tiene ningún permiso sobre un recurso, la respuesta es 404 (no se revela que existe). Si solo tiene `read` y la acción pide `edit`, la respuesta es 403.
 
-## Resources
+| Método y ruta | Permiso | Cuerpo | Respuesta |
+| --- | --- | --- | --- |
+| `GET /folders` | — | — | `200` carpetas raíz del usuario |
+| `GET /folders/{id}/contents` | read | — | `200 { folder, permission, folders, files }` |
+| `POST /folders` | edit sobre `parentId` | `{ name, parentId? }` | `201` carpeta creada; sin `parentId` va a la raíz |
+| `PATCH /folders/{id}` | edit | `{ name }` | `200` carpeta |
+| `DELETE /folders/{id}` | edit | — | `204`; borra subcarpetas, archivos, shares y sus objetos del bucket |
+| `PATCH /files/{id}` | edit | `{ name }` | `200` archivo; no cambia la `s3_key` |
+| `DELETE /files/{id}` | edit | — | `204`; borra la fila y el objeto del bucket |
+| `GET /files/{id}/download` | read | — | `200 { url, expiresIn, expiresAt }` |
 
-Check out a few resources that may come in handy when working with NestJS:
+Una carpeta tiene la forma `{ id, name, parentId, ownerId, createdAt }` y un archivo `{ id, name, folderId, contentType, sizeBytes, status, createdAt }`. En `permission` viene `owner`, `edit` o `read`, para que el frontend sepa qué botones mostrar. Los listados van ordenados por nombre y no incluyen las cargas canceladas.
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+Errores propios de estas rutas:
 
-## Support
+- `DUPLICATE_NAME` (409): ya hay algo con ese nombre en la misma carpeta.
+- `FOLDER_TOO_DEEP` (400): se superó el máximo de 64 carpetas anidadas.
+- `EXTENSION_CHANGE_NOT_ALLOWED` (400): al renombrar un archivo no se puede cambiar su tipo.
+- `FILE_NOT_READY` (409): la descarga se pidió antes de que termine la carga.
+- `FOLDER_NOT_FOUND` y `FILE_NOT_FOUND` (404).
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+## Variables de entorno
 
-## Stay in touch
+Están todas documentadas en [.env.example](.env.example). Las que agrega el núcleo de la API son:
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+- `S3_PUBLIC_ENDPOINT`: host con que se firman las URLs de descarga; es el que ve el navegador.
+- `DOWNLOAD_URL_TTL_SECONDS`: vigencia de esas URLs (300 por defecto, máximo 3600).
+- `LOG_LEVEL`: nivel de detalle del log (`log` por defecto).
+- `LOG_FORMAT=json`: escribe una línea JSON por mensaje.
