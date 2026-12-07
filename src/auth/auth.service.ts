@@ -10,6 +10,7 @@ import {
   validateLogin,
   validateRegister,
 } from './auth-policy';
+import { unauthenticated } from './jwt-auth.guard';
 import { PasswordHasher } from './password-hasher';
 
 export interface RegisteredUser {
@@ -19,12 +20,18 @@ export interface RegisteredUser {
   createdAt: string;
 }
 
+export interface PublicUser {
+  id: string;
+  username: string;
+  email: string;
+}
+
 export interface LoginResult {
   accessToken: string;
   tokenType: 'Bearer';
   /** Vigencia del token en segundos. */
   expiresIn: number;
-  user: { id: string; username: string; email: string };
+  user: PublicUser;
 }
 
 /** Lo que va dentro del JWT de acceso. */
@@ -111,5 +118,15 @@ export class AuthService {
       expiresIn: this.config.expiresInSeconds,
       user: { id: user.id, username: user.username, email: user.email },
     };
+  }
+
+  /**
+   * Usuario dueño de un token ya verificado. Si fue borrado después de
+   * emitirse el token, responde 401 como si el token no sirviera.
+   */
+  async me(id: string): Promise<PublicUser> {
+    const user = await this.users.findOneBy({ id });
+    if (!user) throw unauthenticated();
+    return { id: user.id, username: user.username, email: user.email };
   }
 }
