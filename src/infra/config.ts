@@ -7,6 +7,15 @@ export interface AppConfig {
     endpoint?: string;
   };
   s3BucketName: string;
+  downloads: {
+    /**
+     * Host con que se firman las URLs de descarga: el que ve el navegador
+     * (http://localhost:4566), no el de la red de Docker (localstack:4566).
+     */
+    publicEndpoint?: string;
+    /** Vigencia de la URL firmada, en segundos. */
+    urlTtlSeconds: number;
+  };
   sqsQueueUrl: string;
   uploads: {
     /** Carpeta temporal compartida por la API y el worker. */
@@ -55,6 +64,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       endpoint: env.AWS_ENDPOINT_URL || undefined,
     },
     s3BucketName: required(env, 'S3_BUCKET_NAME'),
+    downloads: {
+      publicEndpoint:
+        env.S3_PUBLIC_ENDPOINT || env.AWS_ENDPOINT_URL || undefined,
+      // Pocos minutos: la URL sirve a cualquiera que la tenga.
+      urlTtlSeconds: Math.min(
+        positiveInt(env, 'DOWNLOAD_URL_TTL_SECONDS', 300),
+        3600,
+      ),
+    },
     sqsQueueUrl: required(env, 'SQS_QUEUE_URL'),
     uploads: {
       tmpDir: env.UPLOAD_TMP_DIR ?? '/data/uploads',
