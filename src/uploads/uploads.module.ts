@@ -7,18 +7,11 @@ import { UploadsService } from './uploads.service';
 import { UploadsRepository } from './uploads.repository';
 import { UploadQueue } from './upload-queue';
 import { UploadStorage } from './upload-storage';
-import { TemporaryAuthGuard } from './auth.placeholder';
 
 @Module({
   imports: [TypeOrmModule.forFeature([FileEntity]), PermissionsModule],
   controllers: [UploadsController],
-  providers: [
-    UploadsService,
-    UploadsRepository,
-    UploadQueue,
-    UploadStorage,
-    TemporaryAuthGuard,
-  ],
+  providers: [UploadsService, UploadsRepository, UploadQueue, UploadStorage],
   exports: [UploadsRepository, UploadQueue, UploadStorage],
 })
 export class UploadsModule {}

@@ -96,7 +96,7 @@ async function waitFor<T>(
       WORKER_HEARTBEAT_MS: '200',
       SQS_MAX_RECEIVE_COUNT: '3',
     });
-    process.env.JWT_SECRET ??=
+    process.env.JWT_SECRET ||=
       'secreto-e2e-de-uploads-con-mas-de-32-caracteres';
 
     const apiModule = await Test.createTestingModule({

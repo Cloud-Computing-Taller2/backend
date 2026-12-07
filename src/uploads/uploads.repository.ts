@@ -69,16 +69,4 @@ export class UploadsRepository {
     const result = await this.files.delete({ id, status: In(statuses) });
     return (result.affected ?? 0) > 0;
   }
-
-  /**
-   * Por ahora solo el dueño de la carpeta puede subir a ella.
-   * TODO: usar el permiso efectivo de edición.
-   */
-  async canUploadTo(userId: string, folderId: string): Promise<boolean> {
-    const rows: unknown[] = await this.files.manager.query(
-      'SELECT 1 FROM folders WHERE id = $1 AND owner_id = $2',
-      [folderId, userId],
-    );
-    return rows.length > 0;
-  }
 }

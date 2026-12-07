@@ -7,10 +7,9 @@ import {
   Post,
   Query,
   Req,
-  UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { CurrentUserId, TemporaryAuthGuard } from './auth.placeholder';
+import { CurrentUserId, RequireAuth } from '../auth';
 import { apiError, parseIdOrThrow } from './upload-policy';
 import { UploadsService } from './uploads.service';
 
@@ -20,7 +19,7 @@ import { UploadsService } from './uploads.service';
  * DELETE /files/:id/upload          cancela la carga.
  */
 @Controller('files')
-@UseGuards(TemporaryAuthGuard)
+@RequireAuth()
 export class UploadsController {
   constructor(private readonly uploads: UploadsService) {}
 

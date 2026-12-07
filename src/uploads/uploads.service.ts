@@ -21,6 +21,7 @@ import {
 } from './upload-policy';
 import { UploadQueue } from './upload-queue';
 import { FileEntity } from '../entities/file.entity';
+import { PermissionsService, satisfies } from '../permissions';
 import { isUniqueViolation, UploadsRepository } from './uploads.repository';
 
 export interface UploadView {
@@ -53,6 +54,7 @@ export class UploadsService {
     private readonly repo: UploadsRepository,
     private readonly queue: UploadQueue,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly permissions: PermissionsService,
   ) {}
 
   /** Recibe el archivo, crea la fila en estado queued y publica el mensaje en SQS. */
@@ -70,7 +72,13 @@ export class UploadsService {
       throw fileTooLarge(maxBytes);
     }
 
-    if (!(await this.repo.canUploadTo(userId, folderId))) {
+    // Sube quien tiene owner o edit sobre la carpeta, directo o heredado.
+    const permission = await this.permissions.getEffectivePermission(
+      userId,
+      'folder',
+      folderId,
+    );
+    if (!satisfies(permission, 'edit')) {
       req.resume();
       // 404 también cuando no hay permiso.
       throw apiError(404, 'FOLDER_NOT_FOUND', 'La carpeta no existe');

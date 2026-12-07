@@ -60,7 +60,7 @@ const FOTOS = '2'; // carpeta de alice
       process.env.DATABASE_URL ??= DEFAULT_URL;
       process.env.S3_BUCKET_NAME ??= 'bucket-sin-uso';
       process.env.SQS_QUEUE_URL ??= 'http://localhost/cola-sin-uso';
-      process.env.JWT_SECRET ??= SECRET;
+      process.env.JWT_SECRET ||= SECRET;
 
       const moduleRef = await Test.createTestingModule({
         imports: [InfraModule, UploadsModule],
