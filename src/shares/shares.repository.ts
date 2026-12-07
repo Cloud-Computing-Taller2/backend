@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { Access, ResourceType } from '../permissions/permission.types';
+import type { SharedWithMeRow } from './shared-with-me';
 
 export interface ShareUser {
   id: string;
@@ -81,6 +82,38 @@ function listSql(column: 'file_id' | 'folder_id'): string {
      ORDER BY s.id`;
 }
 
+/**
+ * Lo compartido directamente con $1, en una sola consulta: el dueño y el
+ * recurso vienen por JOIN. Deja fuera los shares vencidos y los archivos que
+ * no están en 'ready' (cargas en curso, con error o canceladas). Los hijos de
+ * una carpeta compartida no se listan: se ven al entrar a la carpeta. Los
+ * shares creados en el mismo instante se ordenan por id, el más nuevo primero.
+ */
+const SHARED_WITH_SQL = `
+  SELECT s.id AS share_id,
+         CASE WHEN s.file_id IS NOT NULL THEN 'file' ELSE 'folder' END
+           AS resource_type,
+         s.permission,
+         s.created_at AS shared_at,
+         o.id AS owner_id,
+         o.username AS owner_username,
+         f.id AS file_id,
+         f.name AS file_name,
+         f.folder_id AS file_folder_id,
+         f.size_bytes AS file_size_bytes,
+         f.content_type AS file_content_type,
+         f.status AS file_status,
+         d.id AS folder_id,
+         d.name AS folder_name
+    FROM shares s
+    JOIN users o ON o.id = s.owner_id
+    LEFT JOIN files f ON f.id = s.file_id
+    LEFT JOIN folders d ON d.id = s.folder_id
+   WHERE s.grantee_id = $1
+     AND (s.expires_at IS NULL OR s.expires_at > now())
+     AND (f.status = 'ready' OR d.id IS NOT NULL)
+   ORDER BY s.created_at DESC, s.id DESC`;
+
 interface ShareDbRow {
   id: string;
   owner_id: string;
@@ -159,5 +192,10 @@ export class SharesRepository {
 
   async deleteById(id: string): Promise<void> {
     await this.dataSource.query('DELETE FROM shares WHERE id = $1', [id]);
+  }
+
+  /** Shares vigentes cuyo destinatario es granteeId, con dueño y recurso. */
+  listSharedWith(granteeId: string): Promise<SharedWithMeRow[]> {
+    return this.dataSource.query(SHARED_WITH_SQL, [granteeId]);
   }
 }
