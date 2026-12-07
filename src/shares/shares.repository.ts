@@ -1,0 +1,163 @@
+import { Injectable } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import type { Access, ResourceType } from '../permissions/permission.types';
+
+export interface ShareUser {
+  id: string;
+  username: string;
+}
+
+/** Share con el username del destinatario. */
+export interface ShareRow {
+  id: string;
+  ownerId: string;
+  granteeId: string;
+  granteeUsername: string;
+  resourceType: ResourceType;
+  resourceId: string;
+  permission: Access;
+  createdAt: Date;
+}
+
+export interface UpsertShareInput {
+  ownerId: string;
+  granteeId: string;
+  resourceType: ResourceType;
+  resourceId: string;
+  permission: Access;
+}
+
+export interface UpsertShareResult {
+  id: string;
+  createdAt: Date;
+  /** true si se insertó; false si ya existía y se actualizó el permiso. */
+  created: boolean;
+}
+
+const OWNER_SQL: Record<ResourceType, string> = {
+  file: 'SELECT owner_id FROM files WHERE id = $1',
+  folder: 'SELECT owner_id FROM folders WHERE id = $1',
+};
+
+/**
+ * Inserta o actualiza el share de un destinatario sobre un recurso. El
+ * ON CONFLICT apunta al índice único parcial de cada columna, así que dos
+ * peticiones simultáneas no crean dos filas. Volver a compartir deja el
+ * share sin vencimiento. xmax = 0 solo en filas recién insertadas.
+ */
+const UPSERT_SQL: Record<ResourceType, string> = {
+  file: `
+    INSERT INTO shares (owner_id, grantee_id, file_id, permission)
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (grantee_id, file_id) WHERE file_id IS NOT NULL
+    DO UPDATE SET permission = EXCLUDED.permission,
+                  owner_id = EXCLUDED.owner_id,
+                  expires_at = NULL
+    RETURNING id, created_at, (xmax = 0) AS created`,
+  folder: `
+    INSERT INTO shares (owner_id, grantee_id, folder_id, permission)
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (grantee_id, folder_id) WHERE folder_id IS NOT NULL
+    DO UPDATE SET permission = EXCLUDED.permission,
+                  owner_id = EXCLUDED.owner_id,
+                  expires_at = NULL
+    RETURNING id, created_at, (xmax = 0) AS created`,
+};
+
+/** Shares vigentes de un recurso: quién tiene acceso directo a él. */
+const LIST_SQL: Record<ResourceType, string> = {
+  file: listSql('file_id'),
+  folder: listSql('folder_id'),
+};
+
+function listSql(column: 'file_id' | 'folder_id'): string {
+  return `
+    SELECT s.id, s.owner_id, s.grantee_id, u.username AS grantee_username,
+           s.${column} AS resource_id, s.permission, s.created_at
+      FROM shares s
+      JOIN users u ON u.id = s.grantee_id
+     WHERE s.${column} = $1
+       AND (s.expires_at IS NULL OR s.expires_at > now())
+     ORDER BY s.id`;
+}
+
+interface ShareDbRow {
+  id: string;
+  owner_id: string;
+  grantee_id: string;
+  grantee_username: string;
+  resource_id: string;
+  permission: Access;
+  created_at: Date;
+}
+
+/** Acceso a la base para /shares, con SQL parametrizado. */
+@Injectable()
+export class SharesRepository {
+  constructor(private readonly dataSource: DataSource) {}
+
+  async findUserByUsername(username: string): Promise<ShareUser | null> {
+    const rows: ShareUser[] = await this.dataSource.query(
+      'SELECT id, username FROM users WHERE username = $1',
+      [username],
+    );
+    return rows[0] ?? null;
+  }
+
+  async findResourceOwner(
+    type: ResourceType,
+    id: string,
+  ): Promise<string | null> {
+    const rows: { owner_id: string }[] = await this.dataSource.query(
+      OWNER_SQL[type],
+      [id],
+    );
+    return rows[0]?.owner_id ?? null;
+  }
+
+  async upsert(input: UpsertShareInput): Promise<UpsertShareResult> {
+    const rows: { id: string; created_at: Date; created: boolean }[] =
+      await this.dataSource.query(UPSERT_SQL[input.resourceType], [
+        input.ownerId,
+        input.granteeId,
+        input.resourceId,
+        input.permission,
+      ]);
+    const row = rows[0];
+    return { id: row.id, createdAt: row.created_at, created: row.created };
+  }
+
+  async listByResource(type: ResourceType, id: string): Promise<ShareRow[]> {
+    const rows: ShareDbRow[] = await this.dataSource.query(LIST_SQL[type], [
+      id,
+    ]);
+    return rows.map((r) => ({
+      id: r.id,
+      ownerId: r.owner_id,
+      granteeId: r.grantee_id,
+      granteeUsername: r.grantee_username,
+      resourceType: type,
+      resourceId: r.resource_id,
+      permission: r.permission,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async findById(
+    id: string,
+  ): Promise<{ id: string; ownerId: string; granteeId: string } | null> {
+    const rows: { id: string; owner_id: string; grantee_id: string }[] =
+      await this.dataSource.query(
+        'SELECT id, owner_id, grantee_id FROM shares WHERE id = $1',
+        [id],
+      );
+    const row = rows[0];
+    return row
+      ? { id: row.id, ownerId: row.owner_id, granteeId: row.grantee_id }
+      : null;
+  }
+
+  async deleteById(id: string): Promise<void> {
+    await this.dataSource.query('DELETE FROM shares WHERE id = $1', [id]);
+  }
+}

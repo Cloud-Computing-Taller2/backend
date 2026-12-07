@@ -5,9 +5,16 @@ import { ConfigModule } from '@nestjs/config';
 import { InfraModule } from './infra/infra.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { AuthModule } from './auth/auth.module';
+import { SharesModule } from './shares/shares.module';
 
 @Module({
-  imports: [ConfigModule.forRoot(), InfraModule, AuthModule, UploadsModule],
+  imports: [
+    ConfigModule.forRoot(),
+    InfraModule,
+    AuthModule,
+    SharesModule,
+    UploadsModule,
+  ],
   controllers: [AppController],
   providers: [AppService],
 })
