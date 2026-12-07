@@ -1,7 +1,7 @@
 import { HttpException } from '@nestjs/common';
 import { normalizeUsername } from '../auth/auth-policy';
 import type { Access, ResourceType } from '../permissions/permission.types';
-import { apiError, parseIdOrThrow } from '../uploads/upload-policy';
+import { apiError, parseIdOrThrow } from '../common';
 
 /** Body de POST /shares ya validado y normalizado. */
 export interface CreateShareInput {

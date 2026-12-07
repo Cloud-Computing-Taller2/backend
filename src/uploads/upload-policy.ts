@@ -1,17 +1,13 @@
 import { HttpException } from '@nestjs/common';
+import { apiError } from '../common/api-error';
+
+// Viven en src/common; se reexportan para el código que ya los importa de aquí.
+export { apiError } from '../common/api-error';
+export { isId, parseIdOrThrow } from '../common/ids';
 
 /** Valores de files.status. */
 export type FileStatus =
   'queued' | 'uploading' | 'ready' | 'cancelled' | 'error';
-
-/** Error HTTP con formato { code, message }. */
-export function apiError(
-  status: number,
-  code: string,
-  message: string,
-): HttpException {
-  return new HttpException({ code, message }, status);
-}
 
 export function fileTooLarge(maxBytes: number): HttpException {
   const mb = maxBytes / (1024 * 1024);
@@ -99,24 +95,6 @@ export function sanitizeFileName(raw: string | undefined): string | null {
   if (!clean || clean === '.' || clean === '..') return null;
   if (clean.length > MAX_NAME_LENGTH) return null;
   return clean.normalize('NFC');
-}
-
-// Ids BIGSERIAL de PostgreSQL.
-const ID_RE = /^[1-9][0-9]{0,17}$/;
-
-export function isId(value: unknown): value is string {
-  return typeof value === 'string' && ID_RE.test(value);
-}
-
-export function parseIdOrThrow(value: unknown, what = 'id'): string {
-  if (!isId(value)) {
-    throw apiError(
-      400,
-      'INVALID_ID',
-      `El ${what} no es un identificador válido`,
-    );
-  }
-  return value;
 }
 
 /** Rutas del temporal: .part mientras se recibe y sin extensión cuando está completo. */

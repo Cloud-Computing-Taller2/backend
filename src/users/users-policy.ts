@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { normalizeUsername } from '../auth/auth-policy';
-import { apiError } from '../uploads/upload-policy';
+import { apiError } from '../common';
 
 /** Largo permitido de q en GET /users?q=, ya normalizado. */
 export const USER_QUERY_MIN_LENGTH = 2;

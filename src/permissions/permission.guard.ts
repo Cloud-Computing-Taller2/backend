@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { type AuthedRequest, unauthenticated } from '../auth/jwt-auth.guard';
-import { apiError, parseIdOrThrow } from '../uploads/upload-policy';
+import { apiError, parseIdOrThrow } from '../common';
 import {
   type Access,
   type GrantedPermission,
