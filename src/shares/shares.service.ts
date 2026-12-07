@@ -2,6 +2,7 @@ import { HttpException, Injectable } from '@nestjs/common';
 import type { Access, ResourceType } from '../permissions/permission.types';
 import { PermissionsService } from '../permissions/permissions.service';
 import { apiError, parseIdOrThrow } from '../uploads/upload-policy';
+import type { SharedWithMeItem } from './shared-with-me';
 import { validateCreateShare, validateShareQuery } from './shares-policy';
 import { ShareRow, SharesRepository } from './shares.repository';
 
@@ -134,6 +135,11 @@ export class SharesService {
       throw shareNotFound();
     }
     await this.shares.deleteById(id);
+  }
+
+  /** GET /shared-with-me: lo compartido directamente con el usuario. */
+  listSharedWithMe(_userId: string): Promise<SharedWithMeItem[]> {
+    throw new Error('Sin implementar');
   }
 
   /** 404 sin ningún permiso (no revela si existe); 403 si no es owner. */

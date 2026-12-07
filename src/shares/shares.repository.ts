@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { Access, ResourceType } from '../permissions/permission.types';
+import type { SharedWithMeRow } from './shared-with-me';
 
 export interface ShareUser {
   id: string;
@@ -159,5 +160,10 @@ export class SharesRepository {
 
   async deleteById(id: string): Promise<void> {
     await this.dataSource.query('DELETE FROM shares WHERE id = $1', [id]);
+  }
+
+  /** Shares vigentes cuyo destinatario es granteeId, con dueño y recurso. */
+  listSharedWith(_granteeId: string): Promise<SharedWithMeRow[]> {
+    throw new Error('Sin implementar');
   }
 }
