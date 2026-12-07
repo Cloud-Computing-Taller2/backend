@@ -23,8 +23,6 @@ export interface AppConfig {
     /** Puerto del endpoint /health del worker. */
     healthPort: number;
   };
-  /** Permite autenticar con la cabecera x-user-id (solo desarrollo). */
-  allowDevAuth: boolean;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -77,6 +75,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ),
       healthPort: positiveInt(env, 'WORKER_PORT', 3001),
     },
-    allowDevAuth: env.ALLOW_DEV_AUTH === 'true',
   };
 }
