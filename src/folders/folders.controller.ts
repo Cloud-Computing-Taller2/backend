@@ -11,11 +11,16 @@ import {
 } from '@nestjs/common';
 import { CurrentUserId, RequireAuth } from '../auth';
 import { type PermissionRequest, RequirePermission } from '../permissions';
-import { FolderContents, FoldersService, FolderView } from './folders.service';
+import {
+  FolderContents,
+  FolderItem,
+  FoldersService,
+  FolderView,
+} from './folders.service';
 
 /**
- * GET    /folders                carpetas raíz del usuario.
- * GET    /folders/:id/contents   { folder, permission, folders, files }. Pide read.
+ * GET    /folders                carpetas raíz del usuario, con owner y shared.
+ * GET    /folders/:id/contents   { folder, ancestors, permission, folders, files }. Pide read.
  * POST   /folders                { name, parentId? }; 201. Pide edit sobre parentId.
  * PATCH  /folders/:id            { name }. Pide edit.
  * DELETE /folders/:id            borra el árbol y sus objetos del bucket; 204. Pide edit.
@@ -26,18 +31,19 @@ export class FoldersController {
 
   @Get()
   @RequireAuth()
-  listRoots(@CurrentUserId() userId: string): Promise<FolderView[]> {
+  listRoots(@CurrentUserId() userId: string): Promise<FolderItem[]> {
     return this.folders.listRoots(userId);
   }
 
   @Get(':id/contents')
   @RequirePermission('folder', 'read')
   contents(
+    @CurrentUserId() userId: string,
     @Param('id') id: string,
     @Req() req: PermissionRequest,
   ): Promise<FolderContents> {
     // PermissionGuard deja el nivel en req.permission antes del handler.
-    return this.folders.contents(id, req.permission!.level);
+    return this.folders.contents(userId, id, req.permission!.level);
   }
 
   @Post()

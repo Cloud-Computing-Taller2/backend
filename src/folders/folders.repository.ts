@@ -2,8 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { isUniqueViolation } from '../common';
 import {
-  FILE_COLUMNS,
   FileDbRow,
+  fileColumns,
   FileRow,
   toFileRow,
 } from '../files/files.repository';
@@ -28,6 +28,29 @@ interface FolderDbRow {
 
 export type CreateFolderResult =
   FolderRow | 'duplicate' | 'parent-missing' | 'too-deep';
+
+/** Carpeta o archivo de un listado, con el dueño y si está compartido. */
+export interface ListedExtras {
+  ownerUsername: string;
+  /** Tiene al menos un share directo vigente. */
+  shared: boolean;
+}
+export type FolderItemRow = FolderRow & ListedExtras;
+export type FileItemRow = FileRow & ListedExtras;
+
+export interface AncestorRow {
+  id: string;
+  name: string;
+}
+
+interface ExtrasDbRow {
+  owner_username: string;
+  shared: boolean;
+}
+
+function withExtras<T>(row: T, r: ExtrasDbRow): T & ListedExtras {
+  return { ...row, ownerUsername: r.owner_username, shared: r.shared };
+}
 
 export interface DeletedTree {
   /** Claves del bucket de todos los archivos que había en el árbol. */
@@ -87,6 +110,55 @@ const DELETE_TREE_SQL = `
             WHERE folder_id IN (SELECT id FROM tree) AND s3_key IS NOT NULL
          ) AS keys`;
 
+/** Columna shared: si la fila de alias tiene shares directos vigentes. */
+function sharedSql(column: 'folder_id' | 'file_id', alias: string): string {
+  return `EXISTS (
+      SELECT 1 FROM shares s
+       WHERE s.${column} = ${alias}.id
+         AND (s.expires_at IS NULL OR s.expires_at > now())
+    ) AS shared`;
+}
+
+/** Carpetas con el username del dueño y si están compartidas; se completa con WHERE. */
+const FOLDER_ITEMS_SQL = `
+  SELECT d.id, d.owner_id, d.parent_id, d.name, d.created_at,
+         u.username AS owner_username,
+         ${sharedSql('folder_id', 'd')}
+    FROM folders d
+    JOIN users u ON u.id = d.owner_id`;
+
+/**
+ * Carpetas visibles entre la raíz y $1 (sin incluirla), de la raíz hacia
+ * abajo, para la ruta de navegación. Sube por parent_id y corta en la
+ * carpeta más alta a la que $2 tiene acceso: la que es suya o la que le
+ * compartieron. Por encima de esa no muestra nada, para no revelar nombres
+ * de carpetas ajenas. $3 limita la subida por si hay ciclos.
+ */
+const ANCESTORS_SQL = `
+  WITH RECURSIVE chain AS (
+    SELECT id, parent_id, owner_id, name, 0 AS depth
+      FROM folders WHERE id = $1
+    UNION ALL
+    SELECT p.id, p.parent_id, p.owner_id, p.name, c.depth + 1
+      FROM folders p
+      JOIN chain c ON p.id = c.parent_id
+     WHERE c.depth < $3
+  ),
+  top AS (
+    SELECT MAX(c.depth) AS depth
+      FROM chain c
+     WHERE c.owner_id = $2
+        OR EXISTS (
+             SELECT 1 FROM shares s
+              WHERE s.folder_id = c.id AND s.grantee_id = $2
+                AND (s.expires_at IS NULL OR s.expires_at > now())
+           )
+  )
+  SELECT c.id, c.name
+    FROM chain c, top t
+   WHERE c.depth > 0 AND c.depth <= t.depth
+   ORDER BY c.depth DESC`;
+
 /**
  * Acceso a la tabla folders con SQL parametrizado.
  *
@@ -99,45 +171,63 @@ const DELETE_TREE_SQL = `
 export class FoldersRepository {
   constructor(private readonly dataSource: DataSource) {}
 
-  async findById(id: string): Promise<FolderRow | null> {
-    const rows: FolderDbRow[] = await this.dataSource.query(
-      `SELECT ${FOLDER_COLUMNS} FROM folders WHERE id = $1`,
+  /** La carpeta con su dueño y si está compartida. */
+  async findItemById(id: string): Promise<FolderItemRow | null> {
+    const rows: (FolderDbRow & ExtrasDbRow)[] = await this.dataSource.query(
+      `${FOLDER_ITEMS_SQL} WHERE d.id = $1`,
       [id],
     );
-    return rows[0] ? toFolderRow(rows[0]) : null;
+    return rows[0] ? withExtras(toFolderRow(rows[0]), rows[0]) : null;
   }
 
   /** Carpetas raíz del usuario, por nombre. */
-  async listOwnedRoots(ownerId: string): Promise<FolderRow[]> {
-    const rows: FolderDbRow[] = await this.dataSource.query(
-      `SELECT ${FOLDER_COLUMNS} FROM folders
-        WHERE owner_id = $1 AND parent_id IS NULL
-        ORDER BY name, id`,
+  async listOwnedRoots(ownerId: string): Promise<FolderItemRow[]> {
+    const rows: (FolderDbRow & ExtrasDbRow)[] = await this.dataSource.query(
+      `${FOLDER_ITEMS_SQL}
+        WHERE d.owner_id = $1 AND d.parent_id IS NULL
+        ORDER BY d.name, d.id`,
       [ownerId],
     );
-    return rows.map(toFolderRow);
+    return rows.map((r) => withExtras(toFolderRow(r), r));
   }
 
   /** Subcarpetas directas, por nombre. */
-  async listChildren(parentId: string): Promise<FolderRow[]> {
-    const rows: FolderDbRow[] = await this.dataSource.query(
-      `SELECT ${FOLDER_COLUMNS} FROM folders
-        WHERE parent_id = $1
-        ORDER BY name, id`,
+  async listChildren(parentId: string): Promise<FolderItemRow[]> {
+    const rows: (FolderDbRow & ExtrasDbRow)[] = await this.dataSource.query(
+      `${FOLDER_ITEMS_SQL}
+        WHERE d.parent_id = $1
+        ORDER BY d.name, d.id`,
       [parentId],
     );
-    return rows.map(toFolderRow);
+    return rows.map((r) => withExtras(toFolderRow(r), r));
   }
 
   /** Archivos de la carpeta, por nombre, sin las cargas canceladas. */
-  async listFiles(folderId: string): Promise<FileRow[]> {
-    const rows: FileDbRow[] = await this.dataSource.query(
-      `SELECT ${FILE_COLUMNS} FROM files
-        WHERE folder_id = $1 AND status <> 'cancelled'
-        ORDER BY name, id`,
+  async listFiles(folderId: string): Promise<FileItemRow[]> {
+    const rows: (FileDbRow & ExtrasDbRow)[] = await this.dataSource.query(
+      `SELECT ${fileColumns('f')},
+              u.username AS owner_username,
+              ${sharedSql('file_id', 'f')}
+         FROM files f
+         JOIN users u ON u.id = f.owner_id
+        WHERE f.folder_id = $1 AND f.status <> 'cancelled'
+        ORDER BY f.name, f.id`,
       [folderId],
     );
-    return rows.map(toFileRow);
+    return rows.map((r) => withExtras(toFileRow(r), r));
+  }
+
+  /** Ruta de navegación de folderId que userId puede ver; ver ANCESTORS_SQL. */
+  async listVisibleAncestors(
+    userId: string,
+    folderId: string,
+  ): Promise<AncestorRow[]> {
+    const rows: AncestorRow[] = await this.dataSource.query(ANCESTORS_SQL, [
+      folderId,
+      userId,
+      MAX_FOLDER_DEPTH,
+    ]);
+    return rows.map(({ id, name }) => ({ id, name }));
   }
 
   /**

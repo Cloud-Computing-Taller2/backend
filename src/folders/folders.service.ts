@@ -12,7 +12,14 @@ import {
   satisfies,
 } from '../permissions';
 import { MAX_FOLDER_DEPTH } from '../permissions/permissions.service';
-import { FolderRow, FoldersRepository } from './folders.repository';
+import {
+  AncestorRow,
+  FileItemRow,
+  FolderItemRow,
+  FolderRow,
+  FoldersRepository,
+  ListedExtras,
+} from './folders.repository';
 
 export interface FolderView {
   id: string;
@@ -23,13 +30,37 @@ export interface FolderView {
   createdAt: string;
 }
 
+/** Dueño de una carpeta o un archivo, igual que en GET /shared-with-me. */
+export interface OwnerRef {
+  id: string;
+  username: string;
+}
+
+/** Campos que agregan los listados (GET /folders y el contenido). */
+export interface ListedFields {
+  owner: OwnerRef;
+  /** Tiene al menos un share directo vigente. No dice con quién. */
+  shared: boolean;
+}
+
+export type FolderItem = FolderView & ListedFields;
+export type FileItem = FileView & ListedFields;
+
 /** Respuesta de GET /folders/:id/contents. */
 export interface FolderContents {
-  folder: FolderView;
+  /** parentId viene en null si el usuario no tiene acceso a la carpeta padre. */
+  folder: FolderItem;
+  /**
+   * Ruta de navegación desde la carpeta visible más alta hasta la carpeta
+   * padre, sin incluir la actual. No muestra carpetas a las que el usuario
+   * no tiene acceso: vacía si la actual es una raíz o lo más alto que le
+   * compartieron.
+   */
+  ancestors: AncestorRow[];
   /** Lo que el usuario puede hacer aquí: owner, edit o read. */
   permission: Exclude<EffectivePermission, null>;
-  folders: FolderView[];
-  files: FileView[];
+  folders: FolderItem[];
+  files: FileItem[];
 }
 
 export function toFolderView(row: FolderRow): FolderView {
@@ -40,6 +71,21 @@ export function toFolderView(row: FolderRow): FolderView {
     ownerId: row.ownerId,
     createdAt: new Date(row.createdAt).toISOString(),
   };
+}
+
+function listedFields(row: { ownerId: string } & ListedExtras): ListedFields {
+  return {
+    owner: { id: row.ownerId, username: row.ownerUsername },
+    shared: row.shared,
+  };
+}
+
+export function toFolderItem(row: FolderItemRow): FolderItem {
+  return { ...toFolderView(row), ...listedFields(row) };
+}
+
+export function toFileItem(row: FileItemRow): FileItem {
+  return { ...toFileView(row), ...listedFields(row) };
 }
 
 function folderNotFound() {
@@ -77,27 +123,37 @@ export class FoldersService {
   ) {}
 
   /** GET /folders: carpetas raíz del usuario. */
-  async listRoots(userId: string): Promise<FolderView[]> {
+  async listRoots(userId: string): Promise<FolderItem[]> {
     const rows = await this.repo.listOwnedRoots(userId);
-    return rows.map(toFolderView);
+    return rows.map(toFolderItem);
   }
 
-  /** GET /folders/:id/contents: subcarpetas y archivos, por nombre. */
+  /**
+   * GET /folders/:id/contents: la carpeta, su ruta de navegación visible
+   * para userId, y sus subcarpetas y archivos por nombre.
+   */
   async contents(
+    userId: string,
     folderId: string,
     permission: Exclude<EffectivePermission, null>,
   ): Promise<FolderContents> {
-    const folder = await this.repo.findById(folderId);
-    if (!folder) throw folderNotFound();
-    const [folders, files] = await Promise.all([
+    const [folder, ancestors, folders, files] = await Promise.all([
+      this.repo.findItemById(folderId),
+      this.repo.listVisibleAncestors(userId, folderId),
       this.repo.listChildren(folderId),
       this.repo.listFiles(folderId),
     ]);
+    if (!folder) throw folderNotFound();
     return {
-      folder: toFolderView(folder),
+      // La carpeta padre solo se muestra si está en la ruta visible.
+      folder: {
+        ...toFolderItem(folder),
+        parentId: ancestors.at(-1)?.id ?? null,
+      },
+      ancestors,
       permission,
-      folders: folders.map(toFolderView),
-      files: files.map(toFileView),
+      folders: folders.map(toFolderItem),
+      files: files.map(toFileItem),
     };
   }
 

@@ -30,6 +30,7 @@ import type { DownloadView, FileView } from '../src/files/files.service';
 import { FoldersModule } from '../src/folders/folders.module';
 import type {
   FolderContents,
+  FolderItem,
   FolderView,
 } from '../src/folders/folders.service';
 import { InfraModule, S3_CLIENT } from '../src/infra/infra.module';
@@ -49,7 +50,14 @@ const DEV_ENV: Record<string, string> = {
 };
 
 // Ids de dev/db/002_seed.sql.
-const SEED = { alice: '1', bob: '2', carol: '3', compartidosDeCarol: '6' };
+const SEED = {
+  alice: '1',
+  bob: '2',
+  carol: '3',
+  compartidosDeCarol: '6',
+  proyectos: '4', // carpeta raíz de bob
+  driveClone: '5', // dentro de Proyectos; arquitectura.md está compartido con alice
+};
 
 (enabled ? describe : describe.skip)('/folders y /files (e2e)', () => {
   let app: INestApplication<App>;
@@ -138,8 +146,16 @@ const SEED = { alice: '1', bob: '2', carol: '3', compartidosDeCarol: '6' };
     }
   });
 
+  /** Share temporal de DriveClone (de bob) con carol, para la ruta cortada. */
+  const removeCarolOnDriveClone = () =>
+    db.query('DELETE FROM shares WHERE grantee_id = $1 AND folder_id = $2', [
+      SEED.carol,
+      SEED.driveClone,
+    ]);
+
   afterAll(async () => {
     if (db?.isInitialized) {
+      await removeCarolOnDriveClone();
       await db.query(
         'DELETE FROM folders WHERE owner_id = $1 AND parent_id IS NULL AND name = $2',
         [SEED.alice, rootName],
@@ -200,6 +216,17 @@ const SEED = { alice: '1', bob: '2', carol: '3', compartidosDeCarol: '6' };
       expect(names).toContain(rootName);
       expect(names).not.toContain('Proyectos');
       expect(names).toEqual([...names].sort());
+
+      // Fotos está compartida con carol en el seed; Documentos no.
+      const byName = new Map(
+        (res.body as FolderItem[]).map((f) => [f.name, f]),
+      );
+      expect(byName.get('Fotos')).toMatchObject({
+        owner: { id: SEED.alice, username: 'alice' },
+        shared: true,
+      });
+      expect(byName.get('Documentos')).toMatchObject({ shared: false });
+      expect(byName.get(rootName)).toMatchObject({ shared: true });
     });
 
     it('raíz con el mismo nombre: 409 DUPLICATE_NAME', async () => {
@@ -284,10 +311,81 @@ const SEED = { alice: '1', bob: '2', carol: '3', compartidosDeCarol: '6' };
         .set('Authorization', as('bob'))
         .expect(200);
       const body = res.body as FolderContents;
-      expect(body.folder).toMatchObject({ id: ids.root, name: rootName });
+      expect(body.folder).toMatchObject({
+        id: ids.root,
+        name: rootName,
+        parentId: null,
+        owner: { id: SEED.alice, username: 'alice' },
+        shared: true,
+      });
+      expect(body.ancestors).toEqual([]);
       expect(body.permission).toBe('read');
-      expect(body.folders.map((f) => f.name)).toEqual(['Otra', 'Sub']);
+      expect(body.folders.map((f) => [f.name, f.shared])).toEqual([
+        ['Otra', false],
+        ['Sub', false],
+      ]);
       expect(body.files).toEqual([]);
+    });
+
+    it('ancestors: la ruta desde la raíz hasta la carpeta padre', async () => {
+      const res = await http()
+        .get(`/folders/${ids.deCarol}/contents`)
+        .set('Authorization', as('bob'))
+        .expect(200);
+      const body = res.body as FolderContents;
+      expect(body.ancestors).toEqual([
+        { id: ids.root, name: rootName },
+        { id: ids.Sub, name: 'Sub' },
+      ]);
+      expect(body.folder).toMatchObject({
+        parentId: ids.Sub,
+        // Carol la creó, pero queda a nombre de alice, dueña del árbol.
+        owner: { id: SEED.alice, username: 'alice' },
+      });
+    });
+
+    it('ancestors no muestra carpetas por encima de lo compartido', async () => {
+      await removeCarolOnDriveClone();
+      await db.query(
+        `INSERT INTO shares (owner_id, grantee_id, folder_id, permission)
+         VALUES ($1, $2, $3, 'read')`,
+        [SEED.bob, SEED.carol, SEED.driveClone],
+      );
+      try {
+        const carol = await http()
+          .get(`/folders/${SEED.driveClone}/contents`)
+          .set('Authorization', as('carol'))
+          .expect(200);
+        const body = carol.body as FolderContents;
+        // Carol no tiene acceso a Proyectos: ni su nombre ni su id.
+        expect(body.ancestors).toEqual([]);
+        expect(body.folder).toMatchObject({
+          name: 'DriveClone',
+          parentId: null,
+          shared: true,
+        });
+        expect(JSON.stringify(body)).not.toContain('Proyectos');
+        expect(
+          body.files.map((f) => [f.name, f.owner.username, f.shared]),
+        ).toEqual([
+          ['arquitectura.md', 'bob', true],
+          ['presupuesto.xlsx', 'bob', false],
+        ]);
+
+        // Bob es el dueño: ve la ruta completa.
+        const bob = await http()
+          .get(`/folders/${SEED.driveClone}/contents`)
+          .set('Authorization', as('bob'))
+          .expect(200);
+        expect((bob.body as FolderContents).ancestors).toEqual([
+          { id: SEED.proyectos, name: 'Proyectos' },
+        ]);
+        expect((bob.body as FolderContents).folder.parentId).toBe(
+          SEED.proyectos,
+        );
+      } finally {
+        await removeCarolOnDriveClone();
+      }
     });
 
     it('contenido de una carpeta ajena: 404; id inválido: 400', async () => {
