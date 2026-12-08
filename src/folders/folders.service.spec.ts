@@ -1,14 +1,16 @@
 import { HttpException } from '@nestjs/common';
 import type { FilesService } from '../files/files.service';
-import type { FileRow } from '../files/files.repository';
 import type {
   EffectivePermission,
   PermissionsService,
   ResourceType,
 } from '../permissions';
 import type {
+  AncestorRow,
   CreateFolderResult,
   DeletedTree,
+  FileItemRow,
+  FolderItemRow,
   FolderRow,
   FoldersRepository,
 } from './folders.repository';
@@ -25,6 +27,11 @@ function folder(overrides: Partial<FolderRow> = {}): FolderRow {
     createdAt: CREATED_AT,
     ...overrides,
   };
+}
+
+/** Fila de listado: carpeta con el username del dueño y si está compartida. */
+function item(overrides: Partial<FolderItemRow> = {}): FolderItemRow {
+  return { ...folder(), ownerUsername: 'alice', shared: false, ...overrides };
 }
 
 /** PermissionsService falso: permisos fijos por "usuario:tipo:id". */
@@ -45,12 +52,18 @@ class FakeFolders {
   createResult: CreateFolderResult = folder({ id: '50', name: 'Nueva' });
   renameResult: FolderRow | 'duplicate' | null = folder({ name: 'Renombrada' });
   deleteResult: DeletedTree | null = { keys: ['a', 'b'] };
-  rows: Record<string, FolderRow> = {};
-  children: FolderRow[] = [];
-  files: FileRow[] = [];
+  rows: Record<string, FolderItemRow> = {};
+  children: FolderItemRow[] = [];
+  files: FileItemRow[] = [];
+  ancestors: AncestorRow[] = [];
+  ancestorCalls: [string, string][] = [];
 
-  findById(id: string) {
+  findItemById(id: string) {
     return Promise.resolve(this.rows[id] ?? null);
+  }
+  listVisibleAncestors(userId: string, folderId: string) {
+    this.ancestorCalls.push([userId, folderId]);
+    return Promise.resolve(this.ancestors);
   }
   listOwnedRoots(ownerId: string) {
     return Promise.resolve(
@@ -230,53 +243,101 @@ describe('FoldersService', () => {
   });
 
   describe('listar', () => {
-    it('contents: carpeta, permiso, subcarpetas y archivos', async () => {
-      repo.rows['1'] = folder();
-      repo.children = [folder({ id: '3', parentId: '1', name: 'Contratos' })];
-      repo.files = [
-        {
-          id: '1',
+    const file: FileItemRow = {
+      id: '1',
+      ownerId: '3',
+      ownerUsername: 'carol',
+      shared: true,
+      folderId: '3',
+      name: 'a.pdf',
+      s3Key: 'k',
+      sizeBytes: 10,
+      contentType: 'application/pdf',
+      status: 'ready',
+      createdAt: CREATED_AT,
+    };
+
+    it('contents: carpeta, ruta, permiso, subcarpetas y archivos con dueño y shared', async () => {
+      repo.rows['3'] = item({
+        id: '3',
+        parentId: '1',
+        name: 'Contratos',
+        shared: true,
+      });
+      repo.ancestors = [{ id: '1', name: 'Documentos' }];
+      repo.children = [item({ id: '7', parentId: '3', name: 'Firmados' })];
+      repo.files = [file];
+
+      const res = await service.contents('2', '3', 'edit');
+
+      expect(repo.ancestorCalls).toEqual([['2', '3']]);
+      expect(res).toEqual({
+        folder: {
+          id: '3',
+          name: 'Contratos',
+          parentId: '1',
           ownerId: '1',
-          folderId: '1',
-          name: 'a.pdf',
-          s3Key: 'k',
-          sizeBytes: 10,
-          contentType: 'application/pdf',
-          status: 'ready',
-          createdAt: CREATED_AT,
-        },
-      ];
-      const res = await service.contents('1', 'edit');
-      expect(res.permission).toBe('edit');
-      expect(res.folder).toMatchObject({ id: '1', name: 'Documentos' });
-      expect(res.folders).toEqual([
-        expect.objectContaining({ id: '3', parentId: '1' }),
-      ]);
-      expect(res.files).toEqual([
-        {
-          id: '1',
-          name: 'a.pdf',
-          folderId: '1',
-          contentType: 'application/pdf',
-          sizeBytes: 10,
-          status: 'ready',
+          owner: { id: '1', username: 'alice' },
+          shared: true,
           createdAt: CREATED_AT.toISOString(),
         },
-      ]);
+        ancestors: [{ id: '1', name: 'Documentos' }],
+        permission: 'edit',
+        folders: [
+          {
+            id: '7',
+            name: 'Firmados',
+            parentId: '3',
+            ownerId: '1',
+            owner: { id: '1', username: 'alice' },
+            shared: false,
+            createdAt: CREATED_AT.toISOString(),
+          },
+        ],
+        files: [
+          {
+            id: '1',
+            name: 'a.pdf',
+            folderId: '3',
+            contentType: 'application/pdf',
+            sizeBytes: 10,
+            status: 'ready',
+            createdAt: CREATED_AT.toISOString(),
+            owner: { id: '3', username: 'carol' },
+            shared: true,
+          },
+        ],
+      });
       expect(res.files[0]).not.toHaveProperty('s3Key');
+      expect(res.folder).not.toHaveProperty('ownerUsername');
+    });
+
+    it('si la carpeta padre no es visible, parentId viene en null', async () => {
+      // Compartida directamente: el usuario no tiene acceso a la carpeta padre.
+      repo.rows['3'] = item({ id: '3', parentId: '1', name: 'Contratos' });
+      repo.ancestors = [];
+      const res = await service.contents('2', '3', 'read');
+      expect(res.ancestors).toEqual([]);
+      expect(res.folder.parentId).toBeNull();
     });
 
     it('contents de una carpeta que se borró recién: 404', async () => {
       expect(
-        (await rejectionOf(service.contents('1', 'owner'))).getStatus(),
+        (await rejectionOf(service.contents('1', '1', 'owner'))).getStatus(),
       ).toBe(404);
     });
 
-    it('listRoots: solo las carpetas raíz del usuario', async () => {
-      repo.rows['1'] = folder();
-      repo.rows['3'] = folder({ id: '3', parentId: '1' });
-      repo.rows['4'] = folder({ id: '4', ownerId: '2' });
-      expect((await service.listRoots('1')).map((f) => f.id)).toEqual(['1']);
+    it('listRoots: solo las carpetas raíz del usuario, con dueño y shared', async () => {
+      repo.rows['1'] = item({ shared: true });
+      repo.rows['3'] = item({ id: '3', parentId: '1' });
+      repo.rows['4'] = item({ id: '4', ownerId: '2', ownerUsername: 'bob' });
+      expect(await service.listRoots('1')).toEqual([
+        expect.objectContaining({
+          id: '1',
+          owner: { id: '1', username: 'alice' },
+          shared: true,
+        }),
+      ]);
     });
   });
 });
