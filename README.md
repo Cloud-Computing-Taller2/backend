@@ -61,7 +61,7 @@ Todas las rutas piden `Authorization: Bearer <token>`. Si el usuario no tiene ni
 | Método y ruta | Permiso | Cuerpo | Respuesta |
 | --- | --- | --- | --- |
 | `GET /folders` | — | — | `200` carpetas raíz del usuario |
-| `GET /folders/{id}/contents` | read | — | `200 { folder, permission, folders, files }` |
+| `GET /folders/{id}/contents` | read | — | `200 { folder, ancestors, permission, folders, files }` |
 | `POST /folders` | edit sobre `parentId` | `{ name, parentId? }` | `201` carpeta creada; sin `parentId` va a la raíz |
 | `PATCH /folders/{id}` | edit | `{ name }` | `200` carpeta |
 | `DELETE /folders/{id}` | edit | — | `204`; borra subcarpetas, archivos, shares y sus objetos del bucket |
@@ -70,6 +70,13 @@ Todas las rutas piden `Authorization: Bearer <token>`. Si el usuario no tiene ni
 | `GET /files/{id}/download` | read | — | `200 { url, expiresIn, expiresAt }` |
 
 Una carpeta tiene la forma `{ id, name, parentId, ownerId, createdAt }` y un archivo `{ id, name, folderId, contentType, sizeBytes, status, createdAt }`. En `permission` viene `owner`, `edit` o `read`, para que el frontend sepa qué botones mostrar. Los listados van ordenados por nombre y no incluyen las cargas canceladas.
+
+`GET /folders` y `GET /folders/{id}/contents` agregan a cada carpeta y archivo:
+
+- `owner: { id, username }`: su dueño. Un archivo subido por un editor puede tener un dueño distinto al de la carpeta.
+- `shared`: `true` si tiene shares directos vigentes. No dice con quién; eso lo ve solo el dueño con `GET /shares`.
+
+`ancestors: [{ id, name }]` es la ruta de navegación, desde la raíz hasta la carpeta padre, sin incluir la actual. Solo incluye carpetas a las que el usuario tiene acceso. Si a alguien le compartieron solo una subcarpeta, al abrirla `ancestors` viene vacío y `folder.parentId` viene en `null`, para no revelar las carpetas de arriba. Dentro de ella, la ruta parte desde esa subcarpeta.
 
 Errores propios de estas rutas:
 

@@ -28,8 +28,25 @@ export interface FileDbRow {
   created_at: Date;
 }
 
-export const FILE_COLUMNS = `id, owner_id, folder_id, name, s3_key, size_bytes,
-  content_type, status, created_at`;
+/** Columnas de files; con alias (por ejemplo 'f') para consultas con JOIN. */
+export function fileColumns(alias?: string): string {
+  const prefix = alias ? `${alias}.` : '';
+  return [
+    'id',
+    'owner_id',
+    'folder_id',
+    'name',
+    's3_key',
+    'size_bytes',
+    'content_type',
+    'status',
+    'created_at',
+  ]
+    .map((c) => prefix + c)
+    .join(', ');
+}
+
+const FILE_COLUMNS = fileColumns();
 
 export function toFileRow(r: FileDbRow): FileRow {
   return {
