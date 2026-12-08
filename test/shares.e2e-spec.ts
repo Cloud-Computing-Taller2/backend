@@ -106,6 +106,28 @@ const SEED = {
     expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED' });
   });
 
+  it('«Mi unidad» no se comparte: 403 ROOT_FOLDER_LOCKED', async () => {
+    const [root]: { id: string }[] = await db.query(
+      'SELECT id FROM folders WHERE owner_id = 1 AND is_root',
+    );
+    const res = await http()
+      .post('/shares')
+      .set('Authorization', auth('alice'))
+      .send({
+        resourceType: 'folder',
+        resourceId: root.id,
+        username: 'bob',
+        permission: 'read',
+      })
+      .expect(403);
+    expect(res.body).toMatchObject({ code: 'ROOT_FOLDER_LOCKED' });
+    const left: unknown[] = await db.query(
+      'SELECT 1 FROM shares WHERE folder_id = $1',
+      [root.id],
+    );
+    expect(left).toEqual([]);
+  });
+
   it('alice comparte playa.jpg con bob en read: 201', async () => {
     await expect(
       permissions.getEffectivePermission(SEED.bob, 'file', SEED.playa),

@@ -4,9 +4,10 @@
  *   docker compose -f dev/docker-compose.dev.yml up -d --wait
  *   FILES_E2E=1 pnpm test:e2e -- folders-files
  *
- * Las pruebas van en orden y trabajan dentro de una carpeta raíz de alice
- * creada para la corrida, compartida con bob (read) y carol (edit). Al final
- * se borra esa carpeta con todo lo de adentro y sus objetos del bucket.
+ * Las pruebas van en orden y trabajan dentro de una carpeta de alice creada
+ * para la corrida en su «Mi unidad», compartida con bob (read) y carol
+ * (edit). Al final se borra esa carpeta con todo lo de adentro y sus objetos
+ * del bucket, y el usuario registrado para probar la raíz.
  */
 import { INestApplication } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
@@ -49,15 +50,19 @@ const DEV_ENV: Record<string, string> = {
   SQS_QUEUE_URL: 'http://localhost:4566/000000000000/driveclone-jobs',
 };
 
-// Ids de dev/db/002_seed.sql.
+// Ids de dev/db/002_seed.sql. 004_root_folders.sql mueve las carpetas que
+// estaban en la raíz a «Mi unidad» de su dueño.
 const SEED = {
   alice: '1',
   bob: '2',
   carol: '3',
+  documentos: '1', // en «Mi unidad» de alice
+  contratos: '3', // dentro de Documentos
   compartidosDeCarol: '6',
-  proyectos: '4', // carpeta raíz de bob
+  proyectos: '4', // en «Mi unidad» de bob
   driveClone: '5', // dentro de Proyectos; arquitectura.md está compartido con alice
 };
+const ROOT_NAME = 'Mi unidad';
 
 (enabled ? describe : describe.skip)('/folders y /files (e2e)', () => {
   let app: INestApplication<App>;
@@ -66,9 +71,12 @@ const SEED = {
   const savedEnv = { ...process.env };
   const tokens: Record<string, string> = {};
   const run = randomUUID().slice(0, 8);
-  const rootName = `e2e-b-${run}`;
+  const runName = `e2e-b-${run}`;
+  const newUsername = `e2e-root-${run}`;
   const keys: string[] = [];
   const ids: Record<string, string> = {};
+  /** «Mi unidad» de cada usuario del seed. */
+  const roots: Record<string, string> = {};
 
   const http = () => request(app.getHttpServer());
   const as = (who: string) => `Bearer ${tokens[who]}`;
@@ -144,6 +152,12 @@ const SEED = {
         .expect(200);
       tokens[who] = (res.body as { accessToken: string }).accessToken;
     }
+
+    const rows: { owner_id: string; id: string }[] = await db.query(
+      'SELECT owner_id, id FROM folders WHERE is_root AND owner_id = ANY($1::bigint[])',
+      [[SEED.alice, SEED.bob, SEED.carol]],
+    );
+    for (const r of rows) roots[r.owner_id] = r.id;
   });
 
   /** Share temporal de DriveClone (de bob) con carol, para la ruta cortada. */
@@ -157,9 +171,10 @@ const SEED = {
     if (db?.isInitialized) {
       await removeCarolOnDriveClone();
       await db.query(
-        'DELETE FROM folders WHERE owner_id = $1 AND parent_id IS NULL AND name = $2',
-        [SEED.alice, rootName],
+        'DELETE FROM folders WHERE owner_id = $1 AND name = $2 AND NOT is_root',
+        [SEED.alice, runName],
       );
+      await db.query('DELETE FROM users WHERE username = $1', [newUsername]);
     }
     if (s3 && keys.length > 0) {
       await s3.send(
@@ -182,39 +197,142 @@ const SEED = {
       });
     });
 
-    it('alice crea su carpeta raíz: 201', async () => {
+    it('cada usuario del seed tiene su «Mi unidad»', () => {
+      expect(Object.keys(roots).sort()).toEqual([
+        SEED.alice,
+        SEED.bob,
+        SEED.carol,
+      ]);
+    });
+
+    it('GET /folders/root: el contenido de «Mi unidad» de alice', async () => {
+      const res = await http()
+        .get('/folders/root')
+        .set('Authorization', as('alice'))
+        .expect(200);
+      const body = res.body as FolderContents;
+      expect(body.folder).toEqual({
+        id: roots[SEED.alice],
+        name: ROOT_NAME,
+        parentId: null,
+        ownerId: SEED.alice,
+        isRoot: true,
+        owner: { id: SEED.alice, username: 'alice' },
+        shared: false,
+        createdAt: expect.any(String) as string,
+      });
+      expect(body.ancestors).toEqual([]);
+      expect(body.permission).toBe('owner');
+      // Las carpetas que el seed dejó en la raíz quedaron dentro.
+      expect(body.folders.map((f) => f.name)).toEqual(
+        expect.arrayContaining(['Documentos', 'Fotos']),
+      );
+      expect(body.folders.map((f) => f.name)).not.toContain('Proyectos');
+      expect(body.folders.every((f) => !f.isRoot)).toBe(true);
+    });
+
+    it('un usuario recién registrado tiene su «Mi unidad» vacía', async () => {
+      await http()
+        .post('/auth/register')
+        .send({
+          username: newUsername,
+          email: `${newUsername}@e2e.test`,
+          password: PASSWORD,
+        })
+        .expect(201);
+      const login = await http()
+        .post('/auth/login')
+        .send({ username: newUsername, password: PASSWORD })
+        .expect(200);
+      const token = (login.body as { accessToken: string }).accessToken;
+
+      const res = await http()
+        .get('/folders/root')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      const body = res.body as FolderContents;
+      expect(body.folder).toMatchObject({
+        name: ROOT_NAME,
+        isRoot: true,
+        owner: { username: newUsername },
+      });
+      expect(body.folders).toEqual([]);
+      expect(body.files).toEqual([]);
+    });
+
+    it('«Mi unidad» no se puede renombrar ni eliminar: 403 ROOT_FOLDER_LOCKED', async () => {
+      const rename = await http()
+        .patch(`/folders/${roots[SEED.alice]}`)
+        .set('Authorization', as('alice'))
+        .send({ name: 'Otra cosa' })
+        .expect(403);
+      expect(rename.body).toEqual({
+        code: 'ROOT_FOLDER_LOCKED',
+        message: '«Mi unidad» no se puede renombrar',
+      });
+      const remove = await http()
+        .delete(`/folders/${roots[SEED.alice]}`)
+        .set('Authorization', as('alice'))
+        .expect(403);
+      expect(remove.body).toMatchObject({ code: 'ROOT_FOLDER_LOCKED' });
+
+      // La de otro usuario ni se ve.
+      await http()
+        .get(`/folders/${roots[SEED.alice]}/contents`)
+        .set('Authorization', as('bob'))
+        .expect(404);
+      await http()
+        .delete(`/folders/${roots[SEED.alice]}`)
+        .set('Authorization', as('bob'))
+        .expect(404);
+    });
+
+    it('ancestors parte desde «Mi unidad»', async () => {
+      const res = await http()
+        .get(`/folders/${SEED.contratos}/contents`)
+        .set('Authorization', as('alice'))
+        .expect(200);
+      expect((res.body as FolderContents).ancestors).toEqual([
+        { id: roots[SEED.alice], name: ROOT_NAME },
+        { id: SEED.documentos, name: 'Documentos' },
+      ]);
+    });
+
+    it('alice crea una carpeta sin parentId: 201 en su «Mi unidad»', async () => {
       const res = await http()
         .post('/folders')
         .set('Authorization', as('alice'))
-        .send({ name: `  ${rootName} ` })
+        .send({ name: `  ${runName} ` })
         .expect(201);
       const folder = res.body as FolderView;
       expect(folder).toEqual({
         id: expect.stringMatching(/^[1-9]\d*$/) as string,
-        name: rootName,
-        parentId: null,
+        name: runName,
+        parentId: roots[SEED.alice],
         ownerId: SEED.alice,
+        isRoot: false,
         createdAt: expect.any(String) as string,
       });
-      ids.root = folder.id;
+      ids.run = folder.id;
 
       // Compartida con bob (read) y carol (edit) para probar la herencia.
       await db.query(
         `INSERT INTO shares (owner_id, grantee_id, folder_id, permission)
          VALUES ($1, $2, $4, 'read'), ($1, $3, $4, 'edit')`,
-        [SEED.alice, SEED.bob, SEED.carol, ids.root],
+        [SEED.alice, SEED.bob, SEED.carol, ids.run],
       );
     });
 
-    it('GET /folders: las raíces de alice, por nombre, sin las de otros', async () => {
+    it('GET /folders: lo que hay en «Mi unidad» de alice, por nombre', async () => {
       const res = await http()
         .get('/folders')
         .set('Authorization', as('alice'))
         .expect(200);
       const names = (res.body as FolderView[]).map((f) => f.name);
       expect(names).toEqual(expect.arrayContaining(['Documentos', 'Fotos']));
-      expect(names).toContain(rootName);
+      expect(names).toContain(runName);
       expect(names).not.toContain('Proyectos');
+      expect(names).not.toContain(ROOT_NAME);
       expect(names).toEqual([...names].sort());
 
       // Fotos está compartida con carol en el seed; Documentos no.
@@ -226,14 +344,14 @@ const SEED = {
         shared: true,
       });
       expect(byName.get('Documentos')).toMatchObject({ shared: false });
-      expect(byName.get(rootName)).toMatchObject({ shared: true });
+      expect(byName.get(runName)).toMatchObject({ shared: true });
     });
 
-    it('raíz con el mismo nombre: 409 DUPLICATE_NAME', async () => {
+    it('en «Mi unidad» con el mismo nombre: 409 DUPLICATE_NAME', async () => {
       const res = await http()
         .post('/folders')
         .set('Authorization', as('alice'))
-        .send({ name: rootName })
+        .send({ name: runName })
         .expect(409);
       expect(res.body).toMatchObject({ code: 'DUPLICATE_NAME' });
     });
@@ -243,9 +361,9 @@ const SEED = {
         const res = await http()
           .post('/folders')
           .set('Authorization', as('alice'))
-          .send({ name, parentId: ids.root })
+          .send({ name, parentId: ids.run })
           .expect(201);
-        expect(res.body).toMatchObject({ name, parentId: ids.root });
+        expect(res.body).toMatchObject({ name, parentId: ids.run });
         ids[name] = (res.body as FolderView).id;
       }
     });
@@ -293,7 +411,7 @@ const SEED = {
       const forbidden = await http()
         .post('/folders')
         .set('Authorization', as('bob'))
-        .send({ name: 'X', parentId: ids.root })
+        .send({ name: 'X', parentId: ids.run })
         .expect(403);
       expect(forbidden.body).toMatchObject({ code: 'FORBIDDEN' });
 
@@ -307,13 +425,14 @@ const SEED = {
 
     it('bob (read) ve el contenido con permission read', async () => {
       const res = await http()
-        .get(`/folders/${ids.root}/contents`)
+        .get(`/folders/${ids.run}/contents`)
         .set('Authorization', as('bob'))
         .expect(200);
       const body = res.body as FolderContents;
+      // Bob no tiene acceso a «Mi unidad» de alice: ni la ruta ni el padre.
       expect(body.folder).toMatchObject({
-        id: ids.root,
-        name: rootName,
+        id: ids.run,
+        name: runName,
         parentId: null,
         owner: { id: SEED.alice, username: 'alice' },
         shared: true,
@@ -327,14 +446,14 @@ const SEED = {
       expect(body.files).toEqual([]);
     });
 
-    it('ancestors: la ruta desde la raíz hasta la carpeta padre', async () => {
+    it('ancestors: la ruta desde lo compartido hasta la carpeta padre', async () => {
       const res = await http()
         .get(`/folders/${ids.deCarol}/contents`)
         .set('Authorization', as('bob'))
         .expect(200);
       const body = res.body as FolderContents;
       expect(body.ancestors).toEqual([
-        { id: ids.root, name: rootName },
+        { id: ids.run, name: runName },
         { id: ids.Sub, name: 'Sub' },
       ]);
       expect(body.folder).toMatchObject({
@@ -378,6 +497,7 @@ const SEED = {
           .set('Authorization', as('bob'))
           .expect(200);
         expect((bob.body as FolderContents).ancestors).toEqual([
+          { id: roots[SEED.bob], name: ROOT_NAME },
           { id: SEED.proyectos, name: 'Proyectos' },
         ]);
         expect((bob.body as FolderContents).folder.parentId).toBe(
@@ -558,17 +678,17 @@ const SEED = {
   describe('eliminar carpetas', () => {
     it('bob (read) no puede: 403', async () => {
       await http()
-        .delete(`/folders/${ids.root}`)
+        .delete(`/folders/${ids.run}`)
         .set('Authorization', as('bob'))
         .expect(403);
     });
 
-    it('alice borra la raíz: 204 y desaparece todo el árbol y sus objetos', async () => {
+    it('alice borra la carpeta de la corrida: 204 y desaparece todo el árbol y sus objetos', async () => {
       const otraKey = (await fileRow(ids.otra)).s3_key;
       expect(await objectExists(otraKey)).toBe(true);
 
       await http()
-        .delete(`/folders/${ids.root}`)
+        .delete(`/folders/${ids.run}`)
         .set('Authorization', as('alice'))
         .expect(204);
 
@@ -577,17 +697,17 @@ const SEED = {
               + (SELECT count(*) FROM files WHERE folder_id = ANY($1::bigint[]))
               + (SELECT count(*) FROM shares WHERE folder_id = ANY($1::bigint[]))
               AS n`,
-        [[ids.root, ids.Sub, ids.Otra, ids.deCarol]],
+        [[ids.run, ids.Sub, ids.Otra, ids.deCarol]],
       );
       expect(Number(left[0].n)).toBe(0);
       expect(await objectExists(otraKey)).toBe(false);
 
       await http()
-        .get(`/folders/${ids.root}/contents`)
+        .get(`/folders/${ids.run}/contents`)
         .set('Authorization', as('alice'))
         .expect(404);
       await http()
-        .delete(`/folders/${ids.root}`)
+        .delete(`/folders/${ids.run}`)
         .set('Authorization', as('alice'))
         .expect(404);
     });

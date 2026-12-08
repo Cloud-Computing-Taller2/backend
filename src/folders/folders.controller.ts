@@ -19,10 +19,11 @@ import {
 } from './folders.service';
 
 /**
- * GET    /folders                carpetas raíz del usuario, con owner y shared.
+ * GET    /folders                carpetas dentro de «Mi unidad», con owner y shared.
+ * GET    /folders/root           contenido de «Mi unidad», igual que contents.
  * GET    /folders/:id/contents   { folder, ancestors, permission, folders, files }. Pide read.
- * POST   /folders                { name, parentId? }; 201. Pide edit sobre parentId.
- * PATCH  /folders/:id            { name }. Pide edit.
+ * POST   /folders                { name, parentId? }; 201. Sin parentId va a «Mi unidad».
+ * PATCH  /folders/:id            { name }. Pide edit; «Mi unidad» no se renombra.
  * DELETE /folders/:id            borra el árbol y sus objetos del bucket; 204. Pide edit.
  */
 @Controller('folders')
@@ -33,6 +34,12 @@ export class FoldersController {
   @RequireAuth()
   listRoots(@CurrentUserId() userId: string): Promise<FolderItem[]> {
     return this.folders.listRoots(userId);
+  }
+
+  @Get('root')
+  @RequireAuth()
+  rootContents(@CurrentUserId() userId: string): Promise<FolderContents> {
+    return this.folders.rootContents(userId);
   }
 
   @Get(':id/contents')

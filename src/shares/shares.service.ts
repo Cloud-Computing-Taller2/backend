@@ -63,6 +63,16 @@ export class SharesService {
       resourceId,
       'Solo el dueño puede compartir este recurso',
     );
+    if (
+      resourceType === 'folder' &&
+      (await this.shares.isRootFolder(resourceId))
+    ) {
+      throw apiError(
+        403,
+        'ROOT_FOLDER_LOCKED',
+        '«Mi unidad» no se puede compartir',
+      );
+    }
 
     const grantee = await this.shares.findUserByUsername(input.username);
     if (!grantee) {

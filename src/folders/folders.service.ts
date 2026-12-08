@@ -24,9 +24,11 @@ import {
 export interface FolderView {
   id: string;
   name: string;
-  /** null en las carpetas raíz. */
+  /** null en «Mi unidad» y cuando el usuario no ve la carpeta padre. */
   parentId: string | null;
   ownerId: string;
+  /** «Mi unidad»: no se puede renombrar, eliminar ni compartir. */
+  isRoot: boolean;
   createdAt: string;
 }
 
@@ -53,7 +55,7 @@ export interface FolderContents {
   /**
    * Ruta de navegación desde la carpeta visible más alta hasta la carpeta
    * padre, sin incluir la actual. No muestra carpetas a las que el usuario
-   * no tiene acceso: vacía si la actual es una raíz o lo más alto que le
+   * no tiene acceso: vacía si la actual es «Mi unidad» o lo más alto que le
    * compartieron.
    */
   ancestors: AncestorRow[];
@@ -69,6 +71,7 @@ export function toFolderView(row: FolderRow): FolderView {
     name: row.name,
     parentId: row.parentId,
     ownerId: row.ownerId,
+    isRoot: row.isRoot,
     createdAt: new Date(row.createdAt).toISOString(),
   };
 }
@@ -100,7 +103,16 @@ function duplicateFolderName(name: string) {
   );
 }
 
-/** parentId del body: ausente o null es la raíz; acepta string o entero. */
+/** 403 al intentar renombrar, eliminar o compartir «Mi unidad». */
+export function rootFolderLocked(action: string) {
+  return apiError(
+    403,
+    'ROOT_FOLDER_LOCKED',
+    `«Mi unidad» no se puede ${action}`,
+  );
+}
+
+/** parentId del body: ausente o null es «Mi unidad»; acepta string o entero. */
 function parseParentId(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
@@ -122,10 +134,17 @@ export class FoldersService {
     private readonly files: FilesService,
   ) {}
 
-  /** GET /folders: carpetas raíz del usuario. */
+  /** GET /folders: carpetas dentro de «Mi unidad». */
   async listRoots(userId: string): Promise<FolderItem[]> {
-    const rows = await this.repo.listOwnedRoots(userId);
+    const rows = await this.repo.listRootChildren(userId);
     return rows.map(toFolderItem);
+  }
+
+  /** GET /folders/root: el contenido de «Mi unidad», igual que contents. */
+  async rootContents(userId: string): Promise<FolderContents> {
+    const rootId = await this.repo.findRootId(userId);
+    if (rootId === null) throw folderNotFound();
+    return this.contents(userId, rootId, 'owner');
   }
 
   /**
@@ -158,15 +177,18 @@ export class FoldersService {
   }
 
   /**
-   * POST /folders { name, parentId? }. Sin parentId crea en la raíz del
+   * POST /folders { name, parentId? }. Sin parentId crea en «Mi unidad» del
    * usuario; con parentId pide edit sobre esa carpeta.
    */
   async create(userId: string, body: unknown): Promise<FolderView> {
     const input = bodyObject(body);
     const name = validateResourceName(input.name);
-    const parentId = parseParentId(input.parentId);
+    let parentId = parseParentId(input.parentId);
 
-    if (parentId !== null) {
+    if (parentId === null) {
+      parentId = await this.repo.findRootId(userId);
+      if (parentId === null) throw folderNotFound();
+    } else {
       const level = await this.permissions.getEffectivePermission(
         userId,
         'folder',
@@ -183,7 +205,7 @@ export class FoldersService {
       }
     }
 
-    const result = await this.repo.create(userId, parentId, name);
+    const result = await this.repo.create(parentId, name);
     switch (result) {
       case 'duplicate':
         throw duplicateFolderName(name);
@@ -205,6 +227,7 @@ export class FoldersService {
     const name = validateResourceName(bodyObject(body).name);
     const result = await this.repo.rename(folderId, name);
     if (result === 'duplicate') throw duplicateFolderName(name);
+    if (result === 'root') throw rootFolderLocked('renombrar');
     if (!result) throw folderNotFound();
     return toFolderView(result);
   }
@@ -216,6 +239,7 @@ export class FoldersService {
    */
   async remove(folderId: string): Promise<void> {
     const deleted = await this.repo.deleteTree(folderId);
+    if (deleted === 'root') throw rootFolderLocked('eliminar');
     if (!deleted) throw folderNotFound();
     await this.files.deleteObjectsQuietly(deleted.keys);
   }
