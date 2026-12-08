@@ -148,6 +148,15 @@ export class SharesRepository {
     return rows[0]?.owner_id ?? null;
   }
 
+  /** Si la carpeta es «Mi unidad» de su dueño, que no se comparte. */
+  async isRootFolder(id: string): Promise<boolean> {
+    const rows: unknown[] = await this.dataSource.query(
+      'SELECT 1 FROM folders WHERE id = $1 AND is_root',
+      [id],
+    );
+    return rows.length > 0;
+  }
+
   async upsert(input: UpsertShareInput): Promise<UpsertShareResult> {
     const rows: { id: string; created_at: Date; created: boolean }[] =
       await this.dataSource.query(UPSERT_SQL[input.resourceType], [

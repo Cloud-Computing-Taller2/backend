@@ -15,6 +15,8 @@ export interface FolderRow {
   ownerId: string;
   parentId: string | null;
   name: string;
+  /** «Mi unidad»: la raíz del usuario, que no se renombra, borra ni comparte. */
+  isRoot: boolean;
   createdAt: Date;
 }
 
@@ -23,11 +25,15 @@ interface FolderDbRow {
   owner_id: string;
   parent_id: string | null;
   name: string;
+  is_root: boolean;
   created_at: Date;
 }
 
 export type CreateFolderResult =
   FolderRow | 'duplicate' | 'parent-missing' | 'too-deep';
+
+/** 'root' si la carpeta es «Mi unidad». */
+export type RenameFolderResult = FolderRow | 'duplicate' | 'root' | null;
 
 /** Carpeta o archivo de un listado, con el dueño y si está compartido. */
 export interface ListedExtras {
@@ -57,7 +63,7 @@ export interface DeletedTree {
   keys: string[];
 }
 
-const FOLDER_COLUMNS = 'id, owner_id, parent_id, name, created_at';
+const FOLDER_COLUMNS = 'id, owner_id, parent_id, name, is_root, created_at';
 
 function toFolderRow(r: FolderDbRow): FolderRow {
   return {
@@ -65,6 +71,7 @@ function toFolderRow(r: FolderDbRow): FolderRow {
     ownerId: r.owner_id,
     parentId: r.parent_id,
     name: r.name,
+    isRoot: r.is_root,
     createdAt: r.created_at,
   };
 }
@@ -93,18 +100,23 @@ const SIBLING_EXISTS_SQL = `
  * había en ella y en todas sus subcarpetas. Es una sola sentencia: las
  * claves se leen de la misma foto de la base que ve el DELETE, y el
  * ON DELETE CASCADE borra subcarpetas, archivos y shares. UNION (no
- * UNION ALL) termina aunque hubiera un ciclo en parent_id.
+ * UNION ALL) termina aunque hubiera un ciclo en parent_id. La raíz del
+ * usuario no se borra: en ese caso is_root viene en true y keys vacío.
  */
 const DELETE_TREE_SQL = `
-  WITH RECURSIVE tree AS (
-    SELECT id FROM folders WHERE id = $1
+  WITH RECURSIVE target AS (
+    SELECT id, is_root FROM folders WHERE id = $1
+  ),
+  tree AS (
+    SELECT id FROM target WHERE NOT is_root
     UNION
     SELECT f.id FROM folders f JOIN tree t ON f.parent_id = t.id
   ),
   deleted AS (
-    DELETE FROM folders WHERE id = $1 RETURNING id
+    DELETE FROM folders WHERE id = $1 AND NOT is_root RETURNING id
   )
   SELECT EXISTS (SELECT 1 FROM deleted) AS deleted,
+         COALESCE((SELECT is_root FROM target), false) AS is_root,
          ARRAY(
            SELECT s3_key FROM files
             WHERE folder_id IN (SELECT id FROM tree) AND s3_key IS NOT NULL
@@ -121,7 +133,7 @@ function sharedSql(column: 'folder_id' | 'file_id', alias: string): string {
 
 /** Carpetas con el username del dueño y si están compartidas; se completa con WHERE. */
 const FOLDER_ITEMS_SQL = `
-  SELECT d.id, d.owner_id, d.parent_id, d.name, d.created_at,
+  SELECT d.id, d.owner_id, d.parent_id, d.name, d.is_root, d.created_at,
          u.username AS owner_username,
          ${sharedSql('folder_id', 'd')}
     FROM folders d
@@ -162,10 +174,13 @@ const ANCESTORS_SQL = `
 /**
  * Acceso a la tabla folders con SQL parametrizado.
  *
+ * Cada usuario tiene una carpeta raíz, «Mi unidad» (is_root), que crea la
+ * base al insertar el usuario (dev/db/004_root_folders.sql). Todas las
+ * demás carpetas cuelgan de una raíz.
+ *
  * Nombres únicos: el índice folders_unique_name_per_parent es por dueño, así
- * que para subcarpetas se revisa además a mano bajo un lock de la carpeta
- * padre (FOR NO KEY UPDATE, que no bloquea las cargas de archivos en ella).
- * En la raíz alcanza el índice, porque cada usuario tiene su propia raíz.
+ * que se revisa además a mano bajo un lock de la carpeta padre
+ * (FOR NO KEY UPDATE, que no bloquea las cargas de archivos en ella).
  */
 @Injectable()
 export class FoldersRepository {
@@ -180,11 +195,22 @@ export class FoldersRepository {
     return rows[0] ? withExtras(toFolderRow(rows[0]), rows[0]) : null;
   }
 
-  /** Carpetas raíz del usuario, por nombre. */
-  async listOwnedRoots(ownerId: string): Promise<FolderItemRow[]> {
+  /** Id de la carpeta raíz del usuario; null si no tiene. */
+  async findRootId(ownerId: string): Promise<string | null> {
+    const rows: { id: string }[] = await this.dataSource.query(
+      'SELECT id FROM folders WHERE owner_id = $1 AND is_root',
+      [ownerId],
+    );
+    return rows[0]?.id ?? null;
+  }
+
+  /** Carpetas dentro de la raíz del usuario, por nombre. */
+  async listRootChildren(ownerId: string): Promise<FolderItemRow[]> {
     const rows: (FolderDbRow & ExtrasDbRow)[] = await this.dataSource.query(
       `${FOLDER_ITEMS_SQL}
-        WHERE d.owner_id = $1 AND d.parent_id IS NULL
+        WHERE d.parent_id = (
+                SELECT id FROM folders WHERE owner_id = $1 AND is_root
+              )
         ORDER BY d.name, d.id`,
       [ownerId],
     );
@@ -231,35 +257,28 @@ export class FoldersRepository {
   }
 
   /**
-   * Crea una carpeta. En la raíz su dueño es userId; dentro de otra carpeta
-   * hereda el dueño de la carpeta padre, para que todo el árbol sea de una
-   * sola persona y revocar un share quite el acceso a todo lo de adentro.
+   * Crea una carpeta dentro de parentId. Hereda el dueño de la carpeta padre,
+   * para que todo el árbol sea de una sola persona y revocar un share quite
+   * el acceso a todo lo de adentro.
    */
-  async create(
-    userId: string,
-    parentId: string | null,
-    name: string,
-  ): Promise<CreateFolderResult> {
+  async create(parentId: string, name: string): Promise<CreateFolderResult> {
     try {
       return await this.dataSource.transaction(async (m) => {
-        let ownerId = userId;
-        if (parentId !== null) {
-          const parent = await lockFolder(m, parentId);
-          if (!parent) return 'parent-missing';
-          ownerId = parent.owner_id;
+        const parent = await lockFolder(m, parentId);
+        if (!parent) return 'parent-missing';
 
-          const [{ depth }]: { depth: number }[] = await m.query(DEPTH_SQL, [
-            parentId,
-            MAX_FOLDER_DEPTH,
-          ]);
-          if (depth >= MAX_FOLDER_DEPTH) return 'too-deep';
-          if (await siblingExists(m, parentId, name, null)) return 'duplicate';
-        }
+        const [{ depth }]: { depth: number }[] = await m.query(DEPTH_SQL, [
+          parentId,
+          MAX_FOLDER_DEPTH,
+        ]);
+        if (depth >= MAX_FOLDER_DEPTH) return 'too-deep';
+        if (await siblingExists(m, parentId, name, null)) return 'duplicate';
+
         const rows: FolderDbRow[] = await m.query(
           `INSERT INTO folders (owner_id, parent_id, name)
            VALUES ($1, $2, $3)
            RETURNING ${FOLDER_COLUMNS}`,
-          [ownerId, parentId, name],
+          [parent.owner_id, parentId, name],
         );
         return toFolderRow(rows[0]);
       });
@@ -273,17 +292,17 @@ export class FoldersRepository {
    * Cambia el nombre. Bloquea primero la carpeta padre y después actualiza la
    * fila: el mismo orden que sigue el borrado en cascada, así no hay deadlock.
    */
-  async rename(
-    id: string,
-    name: string,
-  ): Promise<FolderRow | 'duplicate' | null> {
+  async rename(id: string, name: string): Promise<RenameFolderResult> {
     try {
       return await this.dataSource.transaction(async (m) => {
-        const rows: { parent_id: string | null }[] = await m.query(
-          'SELECT parent_id FROM folders WHERE id = $1',
-          [id],
-        );
+        const rows: { parent_id: string | null; is_root: boolean }[] =
+          await m.query(
+            'SELECT parent_id, is_root FROM folders WHERE id = $1',
+            [id],
+          );
         if (!rows[0]) return null;
+        // is_root no cambia nunca, así que no hace falta lock para esto.
+        if (rows[0].is_root) return 'root';
         const parentId = rows[0].parent_id;
         if (parentId !== null) {
           await lockFolder(m, parentId);
@@ -302,11 +321,15 @@ export class FoldersRepository {
     }
   }
 
-  /** Borra la carpeta con todo su contenido; null si no existía. */
-  async deleteTree(id: string): Promise<DeletedTree | null> {
-    const rows: { deleted: boolean; keys: string[] }[] =
+  /**
+   * Borra la carpeta con todo su contenido; null si no existía y 'root' si
+   * es «Mi unidad», que no se borra.
+   */
+  async deleteTree(id: string): Promise<DeletedTree | 'root' | null> {
+    const rows: { deleted: boolean; is_root: boolean; keys: string[] }[] =
       await this.dataSource.query(DELETE_TREE_SQL, [id]);
     const row = rows[0];
+    if (row?.is_root) return 'root';
     return row?.deleted ? { keys: row.keys } : null;
   }
 }
