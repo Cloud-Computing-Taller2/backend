@@ -47,6 +47,13 @@ class FakeShares {
     return Promise.resolve(user ? { ...user } : null);
   }
 
+  /** Carpetas que son «Mi unidad». */
+  rootFolders = new Set<string>();
+
+  isRootFolder(id: string): Promise<boolean> {
+    return Promise.resolve(this.rootFolders.has(id));
+  }
+
   findResourceOwner(type: ResourceType, id: string): Promise<string | null> {
     return Promise.resolve(this.owners[`${type}:${id}`] ?? null);
   }
@@ -226,6 +233,20 @@ describe('SharesService.create', () => {
     expect(second.share).toEqual({ ...first.share, permission: 'edit' });
     expect(repo.rows).toHaveLength(1);
     expect(repo.rows[0].permission).toBe('edit');
+  });
+
+  it('«Mi unidad» no se comparte: 403 ROOT_FOLDER_LOCKED', async () => {
+    const { repo, service } = setup();
+    repo.rootFolders.add('20');
+    await expectApiError(
+      service.create(
+        '1',
+        shareBody({ resourceType: 'folder', resourceId: '20' }),
+      ),
+      403,
+      'ROOT_FOLDER_LOCKED',
+    );
+    expect(repo.upserts).toEqual([]);
   });
 
   it('el mismo recurso con otro usuario es otro share', async () => {

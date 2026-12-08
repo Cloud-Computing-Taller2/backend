@@ -13,6 +13,7 @@ import type {
   FolderItemRow,
   FolderRow,
   FoldersRepository,
+  RenameFolderResult,
 } from './folders.repository';
 import { FoldersService } from './folders.service';
 
@@ -22,8 +23,9 @@ function folder(overrides: Partial<FolderRow> = {}): FolderRow {
   return {
     id: '1',
     ownerId: '1',
-    parentId: null,
+    parentId: '100',
     name: 'Documentos',
+    isRoot: false,
     createdAt: CREATED_AT,
     ...overrides,
   };
@@ -47,11 +49,13 @@ class FakePermissions {
 }
 
 class FakeFolders {
-  created: [string, string | null, string][] = [];
+  created: [string, string][] = [];
   renamed: [string, string][] = [];
   createResult: CreateFolderResult = folder({ id: '50', name: 'Nueva' });
-  renameResult: FolderRow | 'duplicate' | null = folder({ name: 'Renombrada' });
-  deleteResult: DeletedTree | null = { keys: ['a', 'b'] };
+  renameResult: RenameFolderResult = folder({ name: 'Renombrada' });
+  deleteResult: DeletedTree | 'root' | null = { keys: ['a', 'b'] };
+  /** «Mi unidad» de cada usuario. */
+  rootIds: Record<string, string> = { '1': '100', '7': '107' };
   rows: Record<string, FolderItemRow> = {};
   children: FolderItemRow[] = [];
   files: FileItemRow[] = [];
@@ -65,10 +69,13 @@ class FakeFolders {
     this.ancestorCalls.push([userId, folderId]);
     return Promise.resolve(this.ancestors);
   }
-  listOwnedRoots(ownerId: string) {
+  findRootId(ownerId: string) {
+    return Promise.resolve(this.rootIds[ownerId] ?? null);
+  }
+  listRootChildren(ownerId: string) {
     return Promise.resolve(
       Object.values(this.rows).filter(
-        (r) => r.ownerId === ownerId && r.parentId === null,
+        (r) => r.parentId === this.rootIds[ownerId],
       ),
     );
   }
@@ -78,8 +85,8 @@ class FakeFolders {
   listFiles() {
     return Promise.resolve(this.files);
   }
-  create(userId: string, parentId: string | null, name: string) {
-    this.created.push([userId, parentId, name]);
+  create(parentId: string, name: string) {
+    this.created.push([parentId, name]);
     return Promise.resolve(this.createResult);
   }
   rename(id: string, name: string) {
@@ -129,20 +136,28 @@ describe('FoldersService', () => {
   });
 
   describe('create', () => {
-    it('sin parentId crea en la raíz del usuario sin revisar permisos', async () => {
+    it('sin parentId crea en «Mi unidad» del usuario sin revisar permisos', async () => {
       await expect(service.create('7', { name: ' Nueva ' })).resolves.toEqual({
         id: '50',
         name: 'Nueva',
-        parentId: null,
+        parentId: '100',
         ownerId: '1',
+        isRoot: false,
         createdAt: CREATED_AT.toISOString(),
       });
-      expect(repo.created).toEqual([['7', null, 'Nueva']]);
+      expect(repo.created).toEqual([['107', 'Nueva']]);
     });
 
-    it('parentId null también es la raíz', async () => {
+    it('parentId null también es «Mi unidad»', async () => {
       await service.create('7', { name: 'Nueva', parentId: null });
-      expect(repo.created).toEqual([['7', null, 'Nueva']]);
+      expect(repo.created).toEqual([['107', 'Nueva']]);
+    });
+
+    it('usuario sin «Mi unidad»: 404 FOLDER_NOT_FOUND', async () => {
+      const err = await rejectionOf(service.create('9', { name: 'Nueva' }));
+      expect(err.getStatus()).toBe(404);
+      expect(err.getResponse()).toMatchObject({ code: 'FOLDER_NOT_FOUND' });
+      expect(repo.created).toEqual([]);
     });
 
     it.each([
@@ -150,7 +165,7 @@ describe('FoldersService', () => {
       ['3', 'edit'],
     ])('el usuario %s (%s) crea dentro de la carpeta', async (userId) => {
       await service.create(userId, { name: 'Sub', parentId: 1 });
-      expect(repo.created).toEqual([[userId, '1', 'Sub']]);
+      expect(repo.created).toEqual([['1', 'Sub']]);
     });
 
     it('con read: 403 FORBIDDEN', async () => {
@@ -227,6 +242,16 @@ describe('FoldersService', () => {
         (await rejectionOf(service.rename('1', { name: 'X' }))).getStatus(),
       ).toBe(404);
     });
+
+    it('«Mi unidad»: 403 ROOT_FOLDER_LOCKED', async () => {
+      repo.renameResult = 'root';
+      const err = await rejectionOf(service.rename('100', { name: 'X' }));
+      expect(err.getStatus()).toBe(403);
+      expect(err.getResponse()).toEqual({
+        code: 'ROOT_FOLDER_LOCKED',
+        message: '«Mi unidad» no se puede renombrar',
+      });
+    });
   });
 
   describe('remove', () => {
@@ -238,6 +263,14 @@ describe('FoldersService', () => {
     it('inexistente: 404 sin tocar S3', async () => {
       repo.deleteResult = null;
       expect((await rejectionOf(service.remove('1'))).getStatus()).toBe(404);
+      expect(files.deleted).toEqual([]);
+    });
+
+    it('«Mi unidad»: 403 ROOT_FOLDER_LOCKED sin tocar S3', async () => {
+      repo.deleteResult = 'root';
+      const err = await rejectionOf(service.remove('100'));
+      expect(err.getStatus()).toBe(403);
+      expect(err.getResponse()).toMatchObject({ code: 'ROOT_FOLDER_LOCKED' });
       expect(files.deleted).toEqual([]);
     });
   });
@@ -277,6 +310,7 @@ describe('FoldersService', () => {
           name: 'Contratos',
           parentId: '1',
           ownerId: '1',
+          isRoot: false,
           owner: { id: '1', username: 'alice' },
           shared: true,
           createdAt: CREATED_AT.toISOString(),
@@ -289,6 +323,7 @@ describe('FoldersService', () => {
             name: 'Firmados',
             parentId: '3',
             ownerId: '1',
+            isRoot: false,
             owner: { id: '1', username: 'alice' },
             shared: false,
             createdAt: CREATED_AT.toISOString(),
@@ -327,10 +362,40 @@ describe('FoldersService', () => {
       ).toBe(404);
     });
 
-    it('listRoots: solo las carpetas raíz del usuario, con dueño y shared', async () => {
+    it('rootContents: el contenido de «Mi unidad» del usuario, como owner', async () => {
+      repo.rows['107'] = item({
+        id: '107',
+        ownerId: '7',
+        parentId: null,
+        name: 'Mi unidad',
+        isRoot: true,
+      });
+      const res = await service.rootContents('7');
+      expect(repo.ancestorCalls).toEqual([['7', '107']]);
+      expect(res.permission).toBe('owner');
+      expect(res.ancestors).toEqual([]);
+      expect(res.folder).toMatchObject({
+        id: '107',
+        parentId: null,
+        isRoot: true,
+      });
+    });
+
+    it('rootContents de un usuario sin «Mi unidad»: 404', async () => {
+      const err = await rejectionOf(service.rootContents('9'));
+      expect(err.getStatus()).toBe(404);
+      expect(err.getResponse()).toMatchObject({ code: 'FOLDER_NOT_FOUND' });
+    });
+
+    it('listRoots: solo las carpetas dentro de «Mi unidad» del usuario, con dueño y shared', async () => {
       repo.rows['1'] = item({ shared: true });
       repo.rows['3'] = item({ id: '3', parentId: '1' });
-      repo.rows['4'] = item({ id: '4', ownerId: '2', ownerUsername: 'bob' });
+      repo.rows['4'] = item({
+        id: '4',
+        ownerId: '2',
+        ownerUsername: 'bob',
+        parentId: '102',
+      });
       expect(await service.listRoots('1')).toEqual([
         expect.objectContaining({
           id: '1',
