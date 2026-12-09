@@ -104,7 +104,6 @@ class FakeShares {
       row
         ? {
             id: row.id,
-            ownerId: row.ownerId,
             granteeId: row.granteeId,
             resourceType: row.resourceType,
             resourceId: row.resourceId,

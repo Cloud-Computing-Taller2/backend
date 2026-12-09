@@ -23,7 +23,6 @@ export interface ShareRow {
 /** Lo que hace falta de un share para decidir quién lo puede borrar. */
 export interface ShareRef {
   id: string;
-  ownerId: string;
   granteeId: string;
   resourceType: ResourceType;
   resourceId: string;
@@ -194,18 +193,33 @@ export class SharesRepository {
     }));
   }
 
-  async findById(
-    id: string,
-  ): Promise<{ id: string; ownerId: string; granteeId: string } | null> {
-    const rows: { id: string; owner_id: string; grantee_id: string }[] =
-      await this.dataSource.query(
-        'SELECT id, owner_id, grantee_id FROM shares WHERE id = $1',
-        [id],
-      );
+  /** El share con su destinatario y el recurso al que apunta. */
+  async findById(id: string): Promise<ShareRef | null> {
+    const rows: {
+      id: string;
+      grantee_id: string;
+      file_id: string | null;
+      folder_id: string | null;
+    }[] = await this.dataSource.query(
+      'SELECT id, grantee_id, file_id, folder_id FROM shares WHERE id = $1',
+      [id],
+    );
     const row = rows[0];
-    return row
-      ? { id: row.id, ownerId: row.owner_id, granteeId: row.grantee_id }
-      : null;
+    if (!row) return null;
+    // shares_exactly_one_target: uno de los dos viene siempre.
+    return row.file_id !== null
+      ? {
+          id: row.id,
+          granteeId: row.grantee_id,
+          resourceType: 'file',
+          resourceId: row.file_id,
+        }
+      : {
+          id: row.id,
+          granteeId: row.grantee_id,
+          resourceType: 'folder',
+          resourceId: row.folder_id!,
+        };
   }
 
   async deleteById(id: string): Promise<void> {

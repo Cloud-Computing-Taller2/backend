@@ -135,14 +135,22 @@ export class SharesService {
   }
 
   /**
-   * Borra un share. Pueden hacerlo su dueño (owner_id) y su destinatario;
-   * para cualquier otro responde 404, igual que si no existiera.
+   * Borra un share. Pueden hacerlo su destinatario y cualquiera con permiso
+   * efectivo owner sobre el recurso: su dueño y también quien es dueño de una
+   * carpeta superior, aunque el share haya quedado a nombre de otro (ver
+   * create). Para cualquier otro responde 404, igual que si no existiera.
    */
   async remove(userId: string, shareId: string): Promise<void> {
     const id = parseIdOrThrow(shareId);
     const share = await this.shares.findById(id);
-    if (!share || (share.ownerId !== userId && share.granteeId !== userId)) {
-      throw shareNotFound();
+    if (!share) throw shareNotFound();
+    if (share.granteeId !== userId) {
+      const level = await this.permissions.getEffectivePermission(
+        userId,
+        share.resourceType,
+        share.resourceId,
+      );
+      if (level !== 'owner') throw shareNotFound();
     }
     await this.shares.deleteById(id);
   }

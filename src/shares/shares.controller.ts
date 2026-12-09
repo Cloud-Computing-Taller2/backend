@@ -17,7 +17,8 @@ import { ShareView, SharesService } from './shares.service';
  * POST   /shares        { resourceType, resourceId, username, permission };
  *                       201 si es nuevo, 200 si actualizó el permiso.
  * GET    /shares?resourceType=&resourceId=   quién tiene acceso (solo el dueño).
- * DELETE /shares/:id    lo borra el dueño del share o su destinatario; 204.
+ * DELETE /shares/:id    lo borra su destinatario o quien sea owner del recurso
+ *                       (directo o por una carpeta superior); 204.
  */
 @Controller('shares')
 @RequireAuth()
