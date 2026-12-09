@@ -5,6 +5,7 @@ import type {
 } from '../permissions/permission.types';
 import type { PermissionsService } from '../permissions/permissions.service';
 import type {
+  ShareRef,
   ShareRow,
   ShareUser,
   SharesRepository,
@@ -97,13 +98,17 @@ class FakeShares {
     );
   }
 
-  findById(
-    id: string,
-  ): Promise<{ id: string; ownerId: string; granteeId: string } | null> {
+  findById(id: string): Promise<ShareRef | null> {
     const row = this.rows.find((r) => r.id === id);
     return Promise.resolve(
       row
-        ? { id: row.id, ownerId: row.ownerId, granteeId: row.granteeId }
+        ? {
+            id: row.id,
+            ownerId: row.ownerId,
+            granteeId: row.granteeId,
+            resourceType: row.resourceType,
+            resourceId: row.resourceId,
+          }
         : null,
     );
   }
@@ -496,15 +501,24 @@ describe('SharesService.remove', () => {
     expect(repo.rows.map((r) => r.id)).toContain(shareId);
   });
 
-  it('solo cuenta el owner_id: quien es owner por carpeta ancestro recibe 404', async () => {
+  it('quien es owner por una carpeta ancestro también lo borra', async () => {
     const { repo, service, davesShareId } = await withShare();
-    await expectApiError(
-      service.remove('1', davesShareId),
-      404,
-      'SHARE_NOT_FOUND',
-    );
+    expect(repo.rows.find((r) => r.id === davesShareId)?.ownerId).toBe('4');
+    await expect(service.remove('1', davesShareId)).resolves.toBeUndefined();
+    expect(repo.rows.map((r) => r.id)).not.toContain(davesShareId);
+  });
+
+  it('el dueño directo del recurso sigue pudiendo borrarlo', async () => {
+    const { repo, service, davesShareId } = await withShare();
     await expect(service.remove('4', davesShareId)).resolves.toBeUndefined();
     expect(repo.rows.map((r) => r.id)).not.toContain(davesShareId);
+  });
+
+  it('con edit sobre el recurso no alcanza: 404 SHARE_NOT_FOUND', async () => {
+    const { repo, service, shareId } = await withShare();
+    // carol (3) tiene edit sobre el archivo 10.
+    await expectApiError(service.remove('3', shareId), 404, 'SHARE_NOT_FOUND');
+    expect(repo.rows.map((r) => r.id)).toContain(shareId);
   });
 
   it('share inexistente: la misma respuesta que uno ajeno', async () => {

@@ -20,6 +20,15 @@ export interface ShareRow {
   createdAt: Date;
 }
 
+/** Lo que hace falta de un share para decidir quién lo puede borrar. */
+export interface ShareRef {
+  id: string;
+  ownerId: string;
+  granteeId: string;
+  resourceType: ResourceType;
+  resourceId: string;
+}
+
 export interface UpsertShareInput {
   ownerId: string;
   granteeId: string;
