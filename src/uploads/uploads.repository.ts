@@ -6,6 +6,7 @@ import { FileStatus } from './upload-policy';
 
 export interface NewFile {
   ownerId: string;
+  uploadedBy: string;
   folderId: string;
   name: string;
   contentType: string;
@@ -38,9 +39,26 @@ export class UploadsRepository {
     return this.files.findOneBy({ id });
   }
 
-  /** Busca el archivo solo si pertenece al usuario. */
-  findOwned(id: string, ownerId: string): Promise<FileEntity | null> {
-    return this.files.findOneBy({ id, ownerId });
+  /** Dueño de la carpeta, o null si no existe. */
+  async folderOwner(folderId: string): Promise<string | null> {
+    const rows: { owner_id: string }[] = await this.files.manager.query(
+      'SELECT owner_id FROM folders WHERE id = $1',
+      [folderId],
+    );
+    return rows[0]?.owner_id ?? null;
+  }
+
+  /** Busca el archivo solo si el usuario lo subió o es su dueño. */
+  findForUploaderOrOwner(
+    id: string,
+    userId: string,
+  ): Promise<FileEntity | null> {
+    return this.files.findOne({
+      where: [
+        { id, uploadedBy: userId },
+        { id, ownerId: userId },
+      ],
+    });
   }
 
   /** Cambia el estado solo si el actual está en from. */

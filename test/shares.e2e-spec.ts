@@ -8,14 +8,16 @@
  * Antes y después se borra cualquier share de bob sobre playa.jpg para que
  * la base quede como la dejó el seed.
  *
- * El segundo bloque revoca un share que quedó a nombre de otro dueño: carol
- * sube un archivo a Fotos de alice y alice, dueña por la carpeta, lo comparte.
+ * El segundo bloque revoca un share que quedó a nombre de otro dueño: un
+ * archivo de carol en Fotos de alice, insertado como una fila de antes de
+ * dev/db/005_files_uploaded_by.sql (hoy lo subido es del dueño de la carpeta),
+ * y alice, dueña por la carpeta, lo comparte.
  * Borra al final el archivo (y en cascada sus shares) y al usuario dave.
  */
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +33,6 @@ import { UserEntity } from '../src/entities/user.entity';
 import { PermissionsService } from '../src/permissions/permissions.service';
 import { SharesModule } from '../src/shares/shares.module';
 import { UploadQueue } from '../src/uploads/upload-queue';
-import type { UploadView } from '../src/uploads/uploads.service';
 
 const enabled = process.env.AUTH_E2E === '1';
 const DEFAULT_URL = 'postgres://drive:drive@localhost:5433/driveclone';
@@ -360,13 +361,19 @@ const SEED = {
       process.env = savedEnv;
     });
 
-    it('carol, con edit sobre Fotos, sube un archivo: queda a su nombre', async () => {
-      const res = await http()
-        .post(`/files?folderId=${FOTOS}`)
-        .set('Authorization', auth('carol'))
-        .attach('file', randomBytes(512), `revocar-${randomUUID()}.png`)
-        .expect(202);
-      fileId = (res.body as UploadView).id;
+    it('archivo de carol en Fotos, como una fila de antes de la 005: queda a su nombre', async () => {
+      const name = `revocar-${randomUUID()}.png`;
+      const [inserted]: { id: string }[] = await db.query(
+        `INSERT INTO files (owner_id, uploaded_by, folder_id, name, s3_key, size_bytes, content_type, status)
+         VALUES ($1, $1, $2, $3, $4, 512, 'image/png', 'queued') RETURNING id`,
+        [
+          SEED.carol,
+          FOTOS,
+          name,
+          `users/${SEED.carol}/folders/${FOTOS}/${name}`,
+        ],
+      );
+      fileId = inserted.id;
 
       const [row]: { owner_id: string }[] = await db.query(
         'SELECT owner_id FROM files WHERE id = $1',

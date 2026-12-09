@@ -84,6 +84,14 @@ export class UploadsService {
       throw apiError(404, 'FOLDER_NOT_FOUND', 'La carpeta no existe');
     }
 
+    // El archivo es del dueño de la carpeta destino; uploaded_by guarda quién
+    // lo sube.
+    const ownerId = await this.repo.folderOwner(folderId);
+    if (!ownerId) {
+      req.resume();
+      throw apiError(404, 'FOLDER_NOT_FOUND', 'La carpeta no existe');
+    }
+
     await mkdir(tmpDir, { recursive: true });
     const uploadId = randomUUID();
 
@@ -129,12 +137,13 @@ export class UploadsService {
     let row: FileEntity;
     try {
       row = await this.repo.insertQueued({
-        ownerId: userId,
+        ownerId,
+        uploadedBy: userId,
         folderId,
         name: received.name,
         contentType: received.mimeType,
         sizeBytes: received.sizeBytes,
-        s3Key: buildObjectKey(userId, folderId, uploadId, received.name),
+        s3Key: buildObjectKey(ownerId, folderId, uploadId, received.name),
       });
     } catch (err) {
       await rm(received.path, { force: true });
@@ -162,17 +171,18 @@ export class UploadsService {
     return toView(row);
   }
 
-  /** Estado de una carga del usuario. */
+  /** Estado de una carga, para quien la subió o el dueño del archivo. */
   async status(userId: string, fileId: string): Promise<UploadView> {
-    const row = await this.repo.findOwned(fileId, userId);
+    const row = await this.repo.findForUploaderOrOwner(fileId, userId);
     if (!row) throw notFound();
     return toView(row);
   }
 
   /**
-   * Cancela una carga. En queued o error borra la fila y el temporal; en uploading
-   * la marca como cancelled y el worker limpia. Reintenta si el estado cambia
-   * entre la lectura y la escritura.
+   * Cancela una carga; pueden quien la subió y el dueño del archivo. En queued
+   * o error borra la fila y el temporal; en uploading la marca como cancelled
+   * y el worker limpia. Reintenta si el estado cambia entre la lectura y la
+   * escritura.
    */
   async cancel(
     userId: string,
@@ -181,7 +191,7 @@ export class UploadsService {
     const done = { id: fileId, status: 'cancelled' as const };
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      const row = await this.repo.findOwned(fileId, userId);
+      const row = await this.repo.findForUploaderOrOwner(fileId, userId);
       if (!row) throw notFound();
 
       switch (row.status) {

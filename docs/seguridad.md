@@ -66,11 +66,27 @@ Todas las consultas usan parámetros (`$1`, `$2`, …) o el query builder de Typ
 | `test/permissions-matrix.e2e-spec.ts` | La app completa con tokens reales: lector, editor y tercero sobre una carpeta de alice; «Mi unidad»; ids del 1 al 30; ids y `q` con inyección; tokens manipulados. |
 | `test/permissions.e2e-spec.ts` | Herencia de la CTE contra PostgreSQL. |
 | `test/shares.e2e-spec.ts` | Compartir, listar y revocar, incluida la revocación por el dueño de una carpeta superior. |
+| `test/uploads-owner.e2e-spec.ts` | Lo que un editor sube a una carpeta ajena queda a nombre del dueño de la carpeta; estado y cancelación de la carga; acceso del editor tras revocarle la carpeta. |
 
 ```bash
 docker compose -f dev/docker-compose.dev.yml up -d --wait
 AUTH_E2E=1 pnpm test:e2e --runInBand
 ```
+
+## Hallazgos de la revisión
+
+| # | Hallazgo | Estado |
+| --- | --- | --- |
+| 1 | Al subir, `files.owner_id` quedaba con quien sube: un editor quedaba como dueño de lo que subía a una carpeta ajena, conservaba el acceso aunque le revocaran la carpeta y podía compartir el archivo. | **Corregido.** El archivo pertenece al dueño de la carpeta destino y `files.uploaded_by` guarda quién lo subió (`dev/db/005_files_uploaded_by.sql`). Lo prueba `test/uploads-owner.e2e-spec.ts`. |
+| 2 | `GET /files/:id/status` y `DELETE /files/:id/upload` filtraban solo por `files.owner_id`: con el arreglo del hallazgo 1, quien sube a una carpeta ajena ya no es el dueño y perdía el acceso a su propia carga. | **Corregido** en el mismo cambio que el hallazgo 1. Ahora los usan quien subió el archivo (`uploaded_by`) o su dueño (`owner_id`); cualquier otro recibe `404`. Lo prueba `test/uploads-owner.e2e-spec.ts`. |
+| 3 | `folders.controller.ts` y `files.controller.ts` no tienen guard a nivel de clase: la protección depende de que cada ruta lleve `@RequireAuth()` o `@RequirePermission(...)`. Hoy todas lo llevan, pero una ruta nueva sin decorador quedaría abierta. | **Observación para B.** Sin riesgo actual; conviene un guard a nivel de clase para que olvidar el decorador no deje una ruta pública. |
+| 4 | Con `edit` sobre una carpeta compartida se puede borrar la carpeta completa, con todo lo que contiene. | **Decisión de diseño.** Lo pide el enunciado: edición es eliminar o cambiar el nombre. «Mi unidad» no se puede borrar. |
+
+## Límites conocidos
+
+- Después de perder el acceso a la carpeta, quien subió un archivo aún puede ver el estado (`GET /files/:id/status`) y cancelar (`DELETE /files/:id/upload`) su propia carga mientras no termine. Una vez lista, ya no tiene acceso al archivo.
+- La URL firmada de `GET /files/:id/download` dura 300 s (`DOWNLOAD_URL_TTL_SECONDS`) y sigue sirviendo durante ese tiempo aunque se revoque el acceso al archivo: S3 no consulta los permisos de la API.
+- El JWT vale hasta que vence (`JWT_EXPIRES_IN`, 1 h por defecto) aunque se cierre sesión: no hay lista de revocación, cerrar sesión solo borra el token en el cliente (ver «Sesión: JWT stateless»).
 
 ## Pentest con Strix
 
