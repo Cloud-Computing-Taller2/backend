@@ -7,21 +7,31 @@
  * Las pruebas van en orden y comparten el share alice→bob sobre playa.jpg.
  * Antes y después se borra cualquier share de bob sobre playa.jpg para que
  * la base quede como la dejó el seed.
+ *
+ * El segundo bloque revoca un share que quedó a nombre de otro dueño: carol
+ * sube un archivo a Fotos de alice y alice, dueña por la carpeta, lo comparte.
+ * Borra al final el archivo (y en cascada sus shares) y al usuario dave.
  */
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { readFile } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module';
 import { AuthModule } from '../src/auth/auth.module';
 import { FileEntity } from '../src/entities/file.entity';
 import { ShareEntity } from '../src/entities/share.entity';
 import { UserEntity } from '../src/entities/user.entity';
 import { PermissionsService } from '../src/permissions/permissions.service';
 import { SharesModule } from '../src/shares/shares.module';
+import { UploadQueue } from '../src/uploads/upload-queue';
+import type { UploadView } from '../src/uploads/uploads.service';
 
 const enabled = process.env.AUTH_E2E === '1';
 const DEFAULT_URL = 'postgres://drive:drive@localhost:5433/driveclone';
@@ -255,3 +265,170 @@ const SEED = {
     ).resolves.toBeNull();
   });
 });
+
+(enabled ? describe : describe.skip)(
+  'DELETE /shares/:id con dueño por carpeta superior (e2e)',
+  () => {
+    let app: INestApplication<App>;
+    let db: DataSource;
+    let tmpDir: string;
+    const savedEnv = { ...process.env };
+    const tokens: Record<string, string> = {};
+    const dave = `e2e-dave-${randomUUID().slice(0, 8)}`;
+    const FOTOS = '2'; // carpeta de alice; carol tiene edit (003_shares_grantee.sql)
+    let fileId: string | undefined;
+
+    const http = () => request(app.getHttpServer());
+    const auth = (who: string) => `Bearer ${tokens[who]}`;
+
+    const login = async (username: string) => {
+      const res = await http()
+        .post('/auth/login')
+        .send({ username, password: PASSWORD })
+        .expect(200);
+      return (res.body as { accessToken: string }).accessToken;
+    };
+
+    /**
+     * alice comparte el archivo de carol con bob y devuelve el id del share.
+     * 201 si es nuevo, 200 si seguía ahí porque una prueba anterior falló.
+     */
+    const aliceSharesWithBob = async () => {
+      const res = await http()
+        .post('/shares')
+        .set('Authorization', auth('alice'))
+        .send({
+          resourceType: 'file',
+          resourceId: fileId,
+          username: 'bob',
+          permission: 'read',
+        });
+      expect([200, 201]).toContain(res.status);
+      return (res.body as { id: string }).id;
+    };
+
+    const shareExists = async (id: string) => {
+      const rows: unknown[] = await db.query(
+        'SELECT 1 FROM shares WHERE id = $1',
+        [id],
+      );
+      return rows.length > 0;
+    };
+
+    beforeAll(async () => {
+      const dotenv = parseEnv(await readFile('.env', 'utf8').catch(() => ''));
+      for (const [k, v] of Object.entries(dotenv)) process.env[k] ??= v;
+      tmpDir = await mkdtemp(join(tmpdir(), 'drive-shares-e2e-'));
+      process.env.UPLOAD_TMP_DIR = tmpDir;
+      process.env.DATABASE_URL ??= DEFAULT_URL;
+      process.env.S3_BUCKET_NAME ??= 'bucket-sin-uso';
+      process.env.SQS_QUEUE_URL ??= 'http://localhost/cola-sin-uso';
+      process.env.JWT_SECRET = SECRET;
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      })
+        .overrideProvider(UploadQueue)
+        .useValue({ publish: () => Promise.resolve() })
+        .compile();
+      app = moduleRef.createNestApplication({ logger: ['error'] });
+      await app.init();
+      db = app.get(DataSource);
+
+      await http()
+        .post('/auth/register')
+        .send({
+          username: dave,
+          email: `${dave}@example.com`,
+          password: PASSWORD,
+        })
+        .expect(201);
+      for (const who of ['alice', 'bob', 'carol'])
+        tokens[who] = await login(who);
+      tokens.dave = await login(dave);
+    });
+
+    afterAll(async () => {
+      if (db?.isInitialized) {
+        if (fileId) {
+          await db.query('DELETE FROM files WHERE id = $1', [fileId]);
+        }
+        await db.query('DELETE FROM users WHERE username = $1', [dave]);
+      }
+      await app?.close();
+      if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
+      process.env = savedEnv;
+    });
+
+    it('carol, con edit sobre Fotos, sube un archivo: queda a su nombre', async () => {
+      const res = await http()
+        .post(`/files?folderId=${FOTOS}`)
+        .set('Authorization', auth('carol'))
+        .attach('file', randomBytes(512), `revocar-${randomUUID()}.png`)
+        .expect(202);
+      fileId = (res.body as UploadView).id;
+
+      const [row]: { owner_id: string }[] = await db.query(
+        'SELECT owner_id FROM files WHERE id = $1',
+        [fileId],
+      );
+      expect(row.owner_id).toBe(SEED.carol);
+    });
+
+    it('alice lo comparte con bob y GET /shares se lo muestra', async () => {
+      const shareId = await aliceSharesWithBob();
+      const res = await http()
+        .get('/shares')
+        .query({ resourceType: 'file', resourceId: fileId })
+        .set('Authorization', auth('alice'))
+        .expect(200);
+      expect(res.body).toEqual([
+        expect.objectContaining({
+          id: shareId,
+          grantee: { id: SEED.bob, username: 'bob' },
+        }),
+      ]);
+      // El share queda a nombre de la dueña del archivo, no de alice.
+      const [row]: { owner_id: string }[] = await db.query(
+        'SELECT owner_id FROM shares WHERE id = $1',
+        [shareId],
+      );
+      expect(row.owner_id).toBe(SEED.carol);
+    });
+
+    it('dave, sin acceso al archivo, no lo puede borrar: 404 SHARE_NOT_FOUND', async () => {
+      const [{ id }]: { id: string }[] = await db.query(
+        'SELECT id FROM shares WHERE file_id = $1 AND grantee_id = $2',
+        [fileId, SEED.bob],
+      );
+      const res = await http()
+        .delete(`/shares/${id}`)
+        .set('Authorization', auth('dave'))
+        .expect(404);
+      expect(res.body).toMatchObject({ code: 'SHARE_NOT_FOUND' });
+      await expect(shareExists(id)).resolves.toBe(true);
+    });
+
+    it('alice, dueña por la carpeta Fotos, lo revoca: 204', async () => {
+      const [{ id }]: { id: string }[] = await db.query(
+        'SELECT id FROM shares WHERE file_id = $1 AND grantee_id = $2',
+        [fileId, SEED.bob],
+      );
+      const res = await http()
+        .delete(`/shares/${id}`)
+        .set('Authorization', auth('alice'))
+        .expect(204);
+      expect(res.text).toBe('');
+      await expect(shareExists(id)).resolves.toBe(false);
+    });
+
+    it('bob, el destinatario, se lo quita: 204', async () => {
+      const shareId = await aliceSharesWithBob();
+      await http()
+        .delete(`/shares/${shareId}`)
+        .set('Authorization', auth('bob'))
+        .expect(204);
+      await expect(shareExists(shareId)).resolves.toBe(false);
+    });
+  },
+);
