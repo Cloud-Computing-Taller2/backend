@@ -19,8 +19,13 @@ export class FileEntity {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id!: string;
 
+  /** Dueño de la carpeta destino, aunque haya subido otro usuario. */
   @Column({ name: 'owner_id', type: 'bigint' })
   ownerId!: string;
+
+  /** Quién subió el archivo (dev/db/005_files_uploaded_by.sql). */
+  @Column({ name: 'uploaded_by', type: 'bigint', nullable: true })
+  uploadedBy!: string | null;
 
   @Column({ name: 'folder_id', type: 'bigint' })
   folderId!: string;
